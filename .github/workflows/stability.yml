@@ -1,4 +1,6 @@
 name: Stability prerelease
+# For a new prerelease, bump VERSION and include [stability-release] in the commit message.
+# Ordinary branch pushes do not publish.
 on:
   push:
     branches: [stability]
@@ -7,31 +9,68 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: mac-cross-stability
+  group: stability-prerelease
   cancel-in-progress: true
 env:
-  SOURCE: 81a0cd70fe85b96bf0c87a8778f76c1d5df12878
   VERSION: 1.12.0-stability.1
 jobs:
-  publish:
+  package:
     if: github.repository == 'sivaramsajeesh/BitChord-PC' && contains(github.event.head_commit.message, '[stability-release]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: win }
+          - { os: ubuntu-latest, target: linux }
+          - { os: macos-latest, target: mac }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @bitchord/extension postinstall
+      - if: runner.os == 'Linux'
+        run: pnpm typecheck && pnpm test
+      - if: runner.os == 'Windows'
+        run: npx --yes node-gyp install
+      - name: Build desktop
+        working-directory: desktop
+        env:
+          BITCHORD_CUSTOM_SERVER_ONLY: '1'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm pkg set version="$VERSION"
+          pnpm run build:app
+          if [[ "$RUNNER_OS" == Windows ]]; then test -s out/wasapi_exclusive.node; fi
+          pnpm exec electron-builder --${{ matrix.target }} --publish never
+      - uses: actions/upload-artifact@v6
+        with:
+          name: installer-${{ matrix.target }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.dmg
+            desktop/release/*.deb
+            desktop/release/*.AppImage
+  publish:
+    needs: package
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
-          github-token: ${{ github.token }}
-          run-id: 52372678704
-          artifact-ids: 18081952898,18080779266
-          path: installers
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52376854757
-          artifact-ids: 18083523527
+          pattern: installer-*
           path: installers
           merge-multiple: true
       - name: Verify installers and publish the prerelease
@@ -54,11 +93,8 @@ jobs:
 
           **Downloads** — Windows x64 EXE, Linux x64 AppImage or DEB, macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads with SHA256SUMS.
 
-          **Testing limitations** — Windows and Linux builds are unsigned. macOS builds were cross-packaged on Linux, ad-hoc signed and not notarized. They have not been run on a Mac. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
+          **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
           NOTES
-          changes=$(gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" --jq '.files[].filename')
-          [[ "$changes" == ".github/workflows/stability.yml" ]]
-          echo "Verified all source files match $SOURCE"
           gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
           api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
           gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
