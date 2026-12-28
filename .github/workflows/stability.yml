@@ -80,7 +80,10 @@ jobs:
             ./make-dmg "$app" "$image"
             7z t "$image" > "$arch-test.log" || { tail -40 "$arch-test.log"; exit 1; }
             7z l "$image" > "$arch-list.log"
-            grep 'BitChord.app/Contents/MacOS/BitChord
+            grep 'BitChord.app/Contents/MacOS/BitChord$' "$arch-list.log"
+            grep 'BitChord.app/Contents/Resources/app.asar$' "$arch-list.log"
+          done
+      - uses: actions/upload-artifact@v4
         with:
           name: installer-mac
           if-no-files-found: error
@@ -130,125 +133,6 @@ jobs:
           **Downloads** — Windows x64 EXE, Linux x64 AppImage or DEB, macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads with SHA256SUMS.
 
           **Testing limitations** — Windows and Linux builds are unsigned. macOS builds were cross-packaged on Linux, ad-hoc signed and not notarized. They have not been run on a Mac. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
-          NOTES
-          gh release create "$tag" --draft --prerelease --target "$SOURCE" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
-          api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
-          gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
-          sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
-          diff -u ../local ../remote
-          gh api --method PATCH "$api" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
- "$arch-list.log"
-            grep 'BitChord.app/Contents/Resources/app.asar
-        with:
-          name: installer-${{ matrix.target }}
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            desktop/release/*.exe
-            desktop/release/*.dmg
-            desktop/release/*.deb
-            desktop/release/*.AppImage
-  publish:
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/download-artifact@v4
-        if: contains(github.event.head_commit.message, '[retry-mac-52372678704]')
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52372678704
-          artifact-ids: 18081952898,18080779266
-          path: installers
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: installer-*
-          path: installers
-          merge-multiple: true
-      - name: Verify installers and publish the prerelease
-        working-directory: installers
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for pattern in '*x64.exe' '*arm64.dmg' '*x64.dmg' '*amd64.deb' '*x86_64.AppImage'; do
-            files=( $pattern )
-            [[ ${#files[@]} == 1 ]] && test -s "${files[0]}" || exit 1
-          done
-          sha256sum -- * > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          tag="v$VERSION"
-          cat > ../notes.md <<'NOTES'
-          Unofficial BitChord PC stability build based on v1.12. Includes fixes for startup and tray failures, settings recovery, download filenames, library scans and BitChord Connect synchronization.
-
-          **Downloads** — Windows x64 EXE, Linux x64 AppImage or DEB, macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads with SHA256SUMS.
-
-          **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
-          NOTES
-          gh release create "$tag" --draft --prerelease --target "$SOURCE" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
-          api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
-          gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
-          sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
-          diff -u ../local ../remote
-          gh api --method PATCH "$api" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
- "$arch-list.log"
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: installer-${{ matrix.target }}
-          if-no-files-found: error
-          compression-level: 0
-          path: |
-            desktop/release/*.exe
-            desktop/release/*.dmg
-            desktop/release/*.deb
-            desktop/release/*.AppImage
-  publish:
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/download-artifact@v4
-        if: contains(github.event.head_commit.message, '[retry-mac-52372678704]')
-        with:
-          github-token: ${{ github.token }}
-          run-id: 52372678704
-          artifact-ids: 18081952898,18080779266
-          path: installers
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: installer-*
-          path: installers
-          merge-multiple: true
-      - name: Verify installers and publish the prerelease
-        working-directory: installers
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for pattern in '*x64.exe' '*arm64.dmg' '*x64.dmg' '*amd64.deb' '*x86_64.AppImage'; do
-            files=( $pattern )
-            [[ ${#files[@]} == 1 ]] && test -s "${files[0]}" || exit 1
-          done
-          sha256sum -- * > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          tag="v$VERSION"
-          cat > ../notes.md <<'NOTES'
-          Unofficial BitChord PC stability build based on v1.12. Includes fixes for startup and tray failures, settings recovery, download filenames, library scans and BitChord Connect synchronization.
-
-          **Downloads** — Windows x64 EXE, Linux x64 AppImage or DEB, macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads with SHA256SUMS.
-
-          **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
           NOTES
           gh release create "$tag" --draft --prerelease --target "$SOURCE" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
           api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
