@@ -75,7 +75,36 @@ jobs:
             file "$exe" | grep "$cpu"
             test -s "$app/Contents/Resources/app.asar"
             ./rcodesign sign -e "$root/build/entitlements.mac.plist" "$app"
-            ./rcodesign verify "$exe"
+            # Verify the ad-hoc CodeDirectory and each signed page. No CMS certificate is present.
+            python3 - "$exe" <<'PY'
+          import hashlib, struct, sys
+          data = open(sys.argv[1], "rb").read()
+          assert data[:4] == bytes.fromhex("cffaedfe")
+          pos = 32
+          for _ in range(struct.unpack_from("<I", data, 16)[0]):
+              cmd, size = struct.unpack_from("<II", data, pos)
+              if cmd == 0x1d:
+                  offset, length = struct.unpack_from("<II", data, pos + 8)
+                  break
+              pos += size
+          else:
+              raise ValueError("missing code signature")
+          sig = data[offset:offset+length]
+          magic, size, count = struct.unpack_from(">3I", sig)
+          assert magic == 0xfade0cc0 and size <= length
+          slots = dict(struct.iter_unpack(">II", sig[12:12+8*count]))
+          cd = sig[slots[0]:]
+          magic, size, version, flags, hashes, ident, special, pages, limit = struct.unpack_from(">9I", cd)
+          assert magic == 0xfade0c02 and flags & 2 and limit == offset
+          width, algo, _, shift = cd[36:40]
+          assert algo == 2 and width == 32 and 0 < shift <= 16
+          block = 1 << shift
+          assert pages == (limit + block - 1) // block
+          for i in range(pages):
+              actual = hashlib.sha256(data[i*block:min(limit,(i+1)*block)]).digest()
+              assert actual == cd[hashes+i*width:hashes+(i+1)*width]
+          print("Verified ad-hoc signature page hashes", pages)
+          PY
             image="$root/release/BitChord-$VERSION-mac-$arch.dmg"
             ./make-dmg "$app" "$image"
             7z t "$image" > "$arch-test.log" || { tail -40 "$arch-test.log"; exit 1; }
