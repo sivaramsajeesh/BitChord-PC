@@ -6,7 +6,9 @@ on:
 
 permissions:
   contents: read
-concurrency: stability-prerelease
+concurrency:
+  group: stability-prerelease
+  cancel-in-progress: true
 env:
   VERSION: 1.12.0-stability.1
 jobs:
@@ -77,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          for pattern in '*x64.exe' '*arm64.dmg' '*x64.dmg' '*x64.deb' '*x64.AppImage'; do
+          for pattern in '*x64.exe' '*arm64.dmg' '*x64.dmg' '*amd64.deb' '*x86_64.AppImage'; do
             files=( $pattern )
             [[ ${#files[@]} == 1 ]] && test -s "${files[0]}" || exit 1
           done
@@ -92,7 +94,8 @@ jobs:
           **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
           NOTES
           gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
-          gh release view "$tag" --json assets --jq '.assets[] | [.name,.digest] | @tsv' | sort > ../remote
+          api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
+          gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
           sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
           diff -u ../local ../remote
-          gh release edit "$tag" --draft=false --prerelease --latest=false
+          gh api --method PATCH "$api" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
