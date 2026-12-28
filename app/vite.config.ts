@@ -25,7 +25,8 @@ function requirePartyServer(mode: string): void {
 }
 
 export default defineConfig(({ command, mode }) => {
-  if (command === 'build') requirePartyServer(mode);
+  // Local desktop forks may opt into the existing custom-server-only mode.
+  if (command === 'build' && process.env.BITCHORD_CUSTOM_SERVER_ONLY !== '1') requirePartyServer(mode);
   return {
     plugins: [react(), tailwindcss()],
     define: {

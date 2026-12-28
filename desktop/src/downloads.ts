@@ -1,6 +1,6 @@
 import { shell } from 'electron';
 import { createReadStream, existsSync } from 'node:fs';
-import { readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, normalize, relative, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { ensureAppFolders } from './appPaths';
@@ -31,13 +31,20 @@ function thumbnailsDir(): string {
 }
 
 /** "AC/DC: Back in Black?" → "AC-DC- Back in Black", trimmed of what Windows refuses. */
-export function cleanFileName(name: string): string {
-  const cleaned = name
-    .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '-')
-    .replace(/[. ]+$/g, '')
-    .trim()
-    .slice(0, 150);
-  return /^(con|prn|aux|nul|com\d|lpt\d)$/i.test(cleaned) || !cleaned ? 'Track' : cleaned;
+export function cleanFileName(name: string, sidecar = false): string {
+  // Sidecars receive the already numbered song stem. Preserve the suffix.
+  const suffix = sidecar ? / \(\d{1,10}\)$/.exec(name)?.[0] ?? '' : '';
+  const safe = name.slice(0, name.length - suffix.length).replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '-').trim();
+  // Keep room for numbering and the extension even on 255-byte filesystems.
+  let stem = '';
+  let bytes = 0;
+  for (const char of safe) {
+    bytes += Buffer.byteLength(char);
+    if (bytes > 230 || stem.length + char.length > 150) break;
+    stem += char;
+  }
+  const cleaned = stem.replace(/[. ]+$/g, '');
+  return /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)/i.test(cleaned) || !cleaned ? 'Track' : cleaned + suffix;
 }
 
 /** Writes [bytes] as [name].[extension] into `BitChord/songs` and returns its full path, or null if refused. */
@@ -47,10 +54,28 @@ export async function saveDownload(name: unknown, extension: unknown, bytes: unk
   if (!AUDIO_EXTENSIONS.has(ext) || bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) return null;
   const dir = songsDir();
   const base = cleanFileName(name);
-  let path = join(dir, base + ext);
-  for (let n = 2; existsSync(path); n++) path = join(dir, `${base} (${n})${ext}`);
-  await writeFile(path, bytes);
-  return path;
+  for (let n = 1; ; n++) {
+    const path = join(dir, n === 1 ? base + ext : `${base} (${n})${ext}`);
+    // Reserve the name before writing so concurrent saves cannot truncate one another.
+    let file;
+    try {
+      file = await open(path, 'wx');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
+      throw error;
+    }
+    try {
+      try {
+        await file.writeFile(bytes);
+      } finally {
+        await file.close();
+      }
+      return path;
+    } catch (error) {
+      await unlink(path).catch(() => {});
+      throw error;
+    }
+  }
 }
 
 /** Writes [content] as [name].[extension] (`.ttml` or `.lrc`) into `BitChord/lyrics`. */
@@ -61,7 +86,7 @@ export async function saveLyrics(name: unknown, extension: unknown, content: unk
   const encoded = Buffer.from(content, 'utf8');
   if (encoded.byteLength > MAX_LYRICS_BYTES) return null;
   const dir = lyricsDir();
-  const base = cleanFileName(name);
+  const base = cleanFileName(name, true);
   const path = join(dir, base + ext);
   await writeFile(path, encoded);
   return path;
@@ -74,7 +99,7 @@ export async function saveAnimatedArt(name: unknown, extension: unknown, bytes: 
   if (!ANIMATED_ART_EXTENSIONS.has(ext) || bytes.byteLength === 0 || bytes.byteLength > MAX_ANIMATED_ART_BYTES) {
     return null;
   }
-  const path = join(thumbnailsDir(), cleanFileName(name) + ext);
+  const path = join(thumbnailsDir(), cleanFileName(name, true) + ext);
   await writeFile(path, bytes);
   return path;
 }
@@ -309,25 +334,34 @@ interface IndexedThumb {
   tags: MediaFileTags;
 }
 
+// Keep large libraries from opening every song or thumbnail at once.
+async function scanEntries<T, R>(entries: T[], inspect: (entry: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  const batchSize = 8;
+  for (let i = 0; i < entries.length; i += batchSize) {
+    results.push(...await Promise.all(entries.slice(i, i + batchSize).map(inspect)));
+  }
+  return results;
+}
+
 async function indexThumbnails(): Promise<IndexedThumb[]> {
   const dir = thumbnailsDir();
   const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
-  const items = await Promise.all(
-    entries.map(async (entry): Promise<IndexedThumb | null> => {
-      if (!entry.isFile()) return null;
-      const extDot = extname(entry.name).toLowerCase();
-      if (!ANIMATED_ART_EXTENSIONS.has(extDot)) return null;
-      const fullPath = join(dir, entry.name);
-      const tags = await readMediaTags(fullPath);
-      return {
-        fileName: entry.name,
-        fullPath,
-        stem: basename(entry.name, extDot),
-        ext: extDot.slice(1),
-        tags,
-      };
-    }),
-  );
+  const items = await scanEntries(entries, async (entry): Promise<IndexedThumb | null> => {
+    if (!entry.isFile()) return null;
+    const extDot = extname(entry.name).toLowerCase();
+    if (!ANIMATED_ART_EXTENSIONS.has(extDot)) return null;
+    const fullPath = join(dir, entry.name);
+    const tags = await readMediaTags(fullPath).catch(() => null);
+    if (!tags) return null;
+    return {
+      fileName: entry.name,
+      fullPath,
+      stem: basename(entry.name, extname(entry.name)),
+      ext: extDot.slice(1),
+      tags,
+    };
+  });
   return items.filter((item): item is IndexedThumb => item !== null);
 }
 
@@ -438,41 +472,39 @@ export async function listDownloads(): Promise<ListedDownloadFile[]> {
   const lyrics = lyricsDir();
   const [entries, thumbs] = await Promise.all([readdir(songs, { withFileTypes: true }).catch(() => []), indexThumbnails()]);
   const thumbByStem = new Map(thumbs.map((t) => [normMeta(t.stem), t]));
-  const results = await Promise.all(
-    entries.map(async (entry): Promise<ListedDownloadFile | null> => {
-      if (!entry.isFile()) return null;
-      const extDot = extname(entry.name).toLowerCase();
-      if (!AUDIO_EXTENSIONS.has(extDot)) return null;
-      const fullPath = join(songs, entry.name);
-      const [info, tags] = await Promise.all([stat(fullPath).catch(() => null), readMediaTags(fullPath)]);
-      if (!info) return null;
-      const stem = basename(entry.name, extDot);
-      const lyricsExt = existsSync(join(lyrics, `${stem}.ttml`))
-        ? 'ttml'
-        : existsSync(join(lyrics, `${stem}.lrc`))
-          ? 'lrc'
-          : null;
-      const thumbMatch =
-        thumbByStem.get(normMeta(stem)) ?? (tags.album ? matchAlbumThumb(thumbs, tags.album, tags.artist ?? '') : null);
-      const animatedArtExt = thumbMatch?.ext ?? null;
-      return {
-        path: fullPath,
-        fileName: entry.name,
-        stem,
-        ext: extDot.slice(1),
-        sizeBytes: info.size,
-        mtimeMs: info.mtimeMs,
-        lyricsExt,
-        animatedArtExt,
-        title: tags.title,
-        artist: tags.artist,
-        album: tags.album,
-        durationSec: tags.durationSec,
-        hasCover: tags.hasCover,
-        coverUrl: tags.hasCover ? `bitchord-cover://track/${encodeURIComponent(entry.name)}` : null,
-      };
-    }),
-  );
+  const results = await scanEntries(entries, async (entry): Promise<ListedDownloadFile | null> => {
+    if (!entry.isFile()) return null;
+    const extDot = extname(entry.name).toLowerCase();
+    if (!AUDIO_EXTENSIONS.has(extDot)) return null;
+    const fullPath = join(songs, entry.name);
+    const [info, tags] = await Promise.all([stat(fullPath).catch(() => null), readMediaTags(fullPath).catch(() => null)]);
+    if (!info || !tags) return null;
+    const stem = basename(entry.name, extname(entry.name));
+    const lyricsExt = existsSync(join(lyrics, `${stem}.ttml`))
+      ? 'ttml'
+      : existsSync(join(lyrics, `${stem}.lrc`))
+        ? 'lrc'
+        : null;
+    const thumbMatch =
+      thumbByStem.get(normMeta(stem)) ?? (tags.album ? matchAlbumThumb(thumbs, tags.album, tags.artist ?? '') : null);
+    const animatedArtExt = thumbMatch?.ext ?? null;
+    return {
+      path: fullPath,
+      fileName: entry.name,
+      stem,
+      ext: extDot.slice(1),
+      sizeBytes: info.size,
+      mtimeMs: info.mtimeMs,
+      lyricsExt,
+      animatedArtExt,
+      title: tags.title,
+      artist: tags.artist,
+      album: tags.album,
+      durationSec: tags.durationSec,
+      hasCover: tags.hasCover,
+      coverUrl: tags.hasCover ? `bitchord-cover://track/${encodeURIComponent(entry.name)}` : null,
+    };
+  });
   return results.filter((item): item is ListedDownloadFile => item !== null).sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 

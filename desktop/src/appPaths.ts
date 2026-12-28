@@ -7,7 +7,15 @@ export const DEV = process.argv.includes('--dev');
 
 /** The app's own folder in the user's Music directory. */
 export function appRoot(): string {
-  return join(app.getPath('music'), DEV ? 'BitChord-Dev' : 'BitChord');
+  // Electron may throw before an OS music folder has been configured.
+  // Keep settings and playback usable even in a fresh desktop profile.
+  let music: string;
+  try {
+    music = app.getPath('music');
+  } catch {
+    music = join(app.getPath('home'), 'Music');
+  }
+  return join(music, DEV ? 'BitChord-Dev' : 'BitChord');
 }
 
 /** The subfolders created inside it on first run. */

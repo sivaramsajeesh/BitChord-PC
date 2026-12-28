@@ -25,7 +25,7 @@ vi.mock('electron', () => ({
     getCursorScreenPoint: () => ({ x: 0, y: 0 }),
     getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }),
   },
-  Tray: class {},
+  Tray: class { constructor() { throw new Error("Tray unavailable"); } },
 }));
 
 const { buildTrayMenuTemplate, computeTrayPopupBounds, formatTrayTooltip, normalizeTrayState, resolveTrayRpc } = await import('./tray');
@@ -184,4 +184,19 @@ describe('tray', () => {
     expect(template.find((item) => item.label === 'Minimize to Tray')).toBeDefined();
     expect(() => resolveTrayRpc({ id: 999, ok: true })).not.toThrow();
   });
+});
+
+it('allows startup and normal window close when the native tray fails', async () => {
+  const { setUpTray, closeToTray, settingsNow } = await import('./tray');
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await setUpTray(() => null, vi.fn());
+    expect(settingsNow().closeToTray).toBe(false);
+    const preventDefault = vi.fn();
+    closeToTray({ hide: vi.fn() } as unknown as Electron.BrowserWindow, { preventDefault } as unknown as Electron.Event);
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalled();
+  } finally {
+    log.mockRestore();
+  }
 });

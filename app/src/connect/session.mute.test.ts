@@ -74,7 +74,7 @@ function makePhoneDevice(volume: number): ConnectDevice {
   };
 }
 
-describe('Connect remote mute/unmute', () => {
+describe('Connect playback and volume', () => {
   let stop: (() => void) | null = null;
 
   beforeEach(() => {
@@ -120,6 +120,33 @@ describe('Connect remote mute/unmute', () => {
     stop?.();
     stop = null;
     useConnect.setState({ snapshot: null, remote: null });
+  });
+
+  it('sends state and the unchanged queue to a newly connected phone immediately', async () => {
+    await Promise.resolve();
+    usePlayer.setState({ status: 'paused' });
+    sentMessages.length = 0;
+    const snapshot = { ...mockSnapshot, devices: [...mockSnapshot.devices, { ...makePhoneDevice(1), id: 'phone-2' }] };
+    eventListener?.({ kind: 'snapshot', snapshot });
+    expect(sentMessages).toContainEqual({ id: 'phone-2', message: expect.objectContaining({ t: 'state' }) });
+    expect(sentMessages).toContainEqual({ id: 'phone-2', message: expect.objectContaining({ t: 'queue' }) });
+    sentMessages.length = 0;
+    eventListener?.({ kind: 'snapshot', snapshot });
+    expect(sentMessages).toEqual([]);
+  });
+
+  it('does not overwrite a newer device event with the initial snapshot', async () => {
+    stop?.();
+    const { desktop } = await import('@/desktop');
+    let resolveInitial!: (snapshot: ConnectSnapshot) => void;
+    const initial = new Promise<ConnectSnapshot>(resolve => { resolveInitial = resolve; });
+    vi.mocked(desktop!.connect!.snapshot).mockReturnValueOnce(initial);
+    stop = startConnect();
+    const snapshot = { ...mockSnapshot, devices: [] };
+    eventListener?.({ kind: 'snapshot', snapshot });
+    resolveInitial(mockSnapshot);
+    await initial;
+    expect(useConnect.getState().snapshot?.devices).toEqual([]);
   });
 
   it('sends volume=0 to Mobile on mute and restores previous Mobile volume on unmute', async () => {

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -232,4 +232,38 @@ describe('desktop downloads storage', () => {
     await deleteDownload(song2);
     expect(await findAnimatedArt({ album: 'Shared Album' })).toBeNull();
   });
+});
+
+it('keeps simultaneous saves with identical titles distinct', async () => {
+  const ids = [1, 2, 3, 4];
+  const paths = await Promise.all(ids.map(id => saveDownload('Same', 'mp3', Uint8Array.of(id))));
+  expect(new Set(paths).size).toBe(ids.length);
+  expect(paths.map(path => readFileSync(path!)[0])).toEqual(ids);
+});
+
+it('fits multilingual names and duplicate suffixes into a filesystem component', async () => {
+  const name = '音'.repeat(149) + '🎵';
+  const path = await saveDownload(name, 'flac', Uint8Array.of(1));
+  expect(readFileSync(path!)[0]).toBe(1);
+  expect(cleanFileName('a'.repeat(149) + '🎵')).toBe('a'.repeat(149));
+  expect(cleanFileName('CON.live')).toBe('Track');
+  expect(cleanFileName('LPT1 .mix')).toBe('Track');
+});
+
+it('matches sidecars for numbered long titles and mixed-case file extensions', async () => {
+  const name = 'a'.repeat(150);
+  await saveDownload(name, 'mp3', Uint8Array.of(1));
+  const second = await saveDownload(name, 'mp3', Uint8Array.of(2));
+  await saveLyrics(name + ' (2)', 'lrc', 'second');
+  expect(await readLyrics(second)).toEqual({ ext: 'lrc', content: 'second' });
+  writeFileSync(join(ensureAppFolders(), 'songs', 'Mixed.MP3'), 'data');
+  await saveLyrics('Mixed', 'lrc', 'mixed');
+  expect(await listDownloads()).toContainEqual(expect.objectContaining({ stem: 'Mixed', lyricsExt: 'lrc' }));
+});
+
+it('indexes a library across multiple batches without dropping tracks', async () => {
+  const root = ensureAppFolders();
+  for (let i = 0; i < 120; i++) writeFileSync(join(root, 'songs', `Song ${i}.mp3`), 'data');
+  const files = await listDownloads();
+  expect(new Set(files.map(file => file.stem)).size).toBe(120);
 });

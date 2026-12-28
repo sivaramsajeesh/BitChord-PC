@@ -70,15 +70,20 @@ let windowStart = 0;
 
 function syncConnectedTimestamps(snapshot: ConnectSnapshot) {
   const now = Date.now();
+  let joined = false;
   const activeIds = new Set<string>();
   for (const d of snapshot.devices) {
     if (!d.connected) continue;
     activeIds.add(d.id);
-    if (!connectedAt.has(d.id)) connectedAt.set(d.id, now);
+    if (!connectedAt.has(d.id)) {
+      connectedAt.set(d.id, now);
+      joined = true;
+    }
   }
   for (const id of connectedAt.keys()) {
     if (!activeIds.has(id)) connectedAt.delete(id);
   }
+  return joined;
 }
 
 // ---- Conversions -------------------------------------------------------------------------
@@ -451,13 +456,15 @@ export const hasAddon = (url: string) => !!duplicateOf(url);
 
 function onEvent(event: ConnectEvent) {
   if (event.kind === 'snapshot') {
-    syncConnectedTimestamps(event.snapshot);
+    const joined = syncConnectedTimestamps(event.snapshot);
     const remote = useConnect.getState().remote;
     // The phone this computer was the remote of left the network: the music
     // stays where it was, and this computer stops pretending to drive it.
     const stillThere = !remote || event.snapshot.devices.some((d) => d.id === remote && d.connected);
     if (!stillThere) leaveRemote(false);
     useConnect.setState({ snapshot: event.snapshot });
+    // A new peer has no copy of the cached state or queue, even during a pause.
+    if (joined) publish(true);
     if (servingFor && !event.snapshot.devices.some((d) => d.id === servingFor && d.connected)) {
       servingFor = null;
       lastLoadFrom = null;
@@ -596,12 +603,14 @@ function askPhoneForLyrics(track: LyricsTrack): Promise<LyricsResult | null | un
 export function startConnect(): () => void {
   const api = desktop?.connect;
   if (!api) return () => {};
-  void api.snapshot().then((snapshot) => {
-    if (!snapshot) return;
-    syncConnectedTimestamps(snapshot);
-    useConnect.setState({ snapshot });
+  let awaitingInitial = true;
+  const off = api.onEvent((event) => {
+    if (event.kind === 'snapshot') awaitingInitial = false;
+    onEvent(event);
   });
-  const off = api.onEvent(onEvent);
+  void api.snapshot().then((snapshot) => {
+    if (snapshot && awaitingInitial) onEvent({ kind: 'snapshot', snapshot });
+  }, (error: unknown) => console.warn('BitChord: initial Connect snapshot unavailable', error));
   // A star tapped here repaints the phone's at once.
   const offLike = onLocalLike((id, liked) => {
     if (!isPortable(id)) return;
@@ -687,6 +696,7 @@ export function startConnect(): () => void {
   return () => {
     servingFor = null;
     lastLoadFrom = null;
+    awaitingInitial = false;
     connectedAt.clear();
     off();
     offLike();

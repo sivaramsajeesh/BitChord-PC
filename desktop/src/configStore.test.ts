@@ -3,13 +3,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+let missingMusic = false;
 let musicDir = '';
 let userDataDir = '';
 let failMusicWrite = false;
 
 vi.mock('electron', () => ({
   app: {
-    getPath: (name: string) => (name === 'music' ? musicDir : userDataDir),
+    getPath: (name: string) => {
+      if (name === 'music' && missingMusic) throw new Error('Music unavailable');
+      return name === 'music' ? musicDir : userDataDir;
+    },
   },
 }));
 
@@ -29,6 +33,7 @@ vi.mock('node:fs', async () => {
 beforeEach(() => {
   musicDir = mkdtempSync(join(tmpdir(), 'bitchord-cfg-music-'));
   userDataDir = mkdtempSync(join(tmpdir(), 'bitchord-cfg-user-'));
+  missingMusic = false;
   failMusicWrite = false;
   vi.resetModules();
   vi.useFakeTimers();
@@ -108,4 +113,12 @@ describe('configStore', () => {
     expect(errSpy).toHaveBeenCalled();
     errSpy.mockRestore();
   });
+});
+
+it('persists in the home Music folder if Electron cannot resolve the music path', async () => {
+  missingMusic = true;
+  const { ensureAppFolders, readConfigJson, writeConfigJson } = await import('./appPaths');
+  expect(ensureAppFolders()).toBe(join(userDataDir, 'Music', 'BitChord'));
+  writeConfigJson('settings.json', { theme: 'dark' });
+  expect(readConfigJson('settings.json')).toEqual({ theme: 'dark' });
 });

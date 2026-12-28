@@ -16,7 +16,10 @@ export class FileStorage {
 
   constructor(private readonly file: string) {
     try {
-      this.data = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+      const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        this.data = parsed as Record<string, unknown>;
+      }
     } catch {
       this.data = {};
     }
@@ -27,11 +30,11 @@ export class FileStorage {
     if (typeof keys === 'string') keys = [keys];
     if (Array.isArray(keys)) {
       const out: Record<string, unknown> = {};
-      for (const key of keys) if (key in this.data) out[key] = structuredClone(this.data[key]);
+      for (const key of keys) if (Object.hasOwn(this.data, key)) out[key] = structuredClone(this.data[key]);
       return out;
     }
     const out: Record<string, unknown> = {};
-    for (const [key, fallback] of Object.entries(keys)) out[key] = key in this.data ? structuredClone(this.data[key]) : fallback;
+    for (const [key, fallback] of Object.entries(keys)) out[key] = Object.hasOwn(this.data, key) ? structuredClone(this.data[key]) : fallback;
     return out;
   }
 
@@ -47,7 +50,7 @@ export class FileStorage {
   async remove(keys: string | string[]): Promise<void> {
     const changes: Changes = {};
     for (const key of typeof keys === 'string' ? [keys] : keys) {
-      if (!(key in this.data)) continue;
+      if (!Object.hasOwn(this.data, key)) continue;
       changes[key] = { oldValue: this.data[key] };
       delete this.data[key];
     }

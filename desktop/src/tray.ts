@@ -454,6 +454,7 @@ function ensureTrayPopup(): BrowserWindow {
     },
   });
 
+  trayPopup = popup;
   popup.setAlwaysOnTop(true, 'pop-up-menu');
   popup.webContents.once('did-finish-load', () => {
     trayPopupReady = true;
@@ -475,8 +476,9 @@ function ensureTrayPopup(): BrowserWindow {
     trayPopupReady = false;
   });
 
-  void popup.loadFile(join(__dirname, 'tray.html'));
-  trayPopup = popup;
+  void popup.loadFile(join(__dirname, 'tray.html')).catch((error: unknown) => {
+    if (trayPopup === popup && !popup.isDestroyed() && !quitting) disableTray(error);
+  });
   return popup;
 }
 
@@ -529,10 +531,26 @@ function destroyTrayPopup(): void {
   popup.destroy();
 }
 
+function disableTray(error: unknown): void {
+  console.warn('BitChord: tray unavailable, closing will exit the window', error);
+  current = { ...current, closeToTray: false };
+  tray?.destroy();
+  tray = null;
+  destroyTrayPopup();
+  const win = trayWindowGetter?.();
+  if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+}
+
 function syncTray(getWindow: () => BrowserWindow | null, create: () => void): void {
   trayWindowGetter = getWindow;
   trayWindowCreator = create;
-  if (current.closeToTray && !tray) tray = buildTray(getWindow, create);
+  if (current.closeToTray && !tray) {
+    try {
+      tray = buildTray(getWindow, create);
+    } catch (error) {
+      disableTray(error);
+    }
+  }
   if (!current.closeToTray && tray) {
     tray.destroy();
     tray = null;

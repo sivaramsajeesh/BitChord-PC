@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   detectExclusiveCapabilities,
   isBitPerfectEligibleDevice,
@@ -7,6 +7,9 @@ import {
   resolveExclusiveTargetDevice,
   type ExclusiveOutputDevice,
 } from './exclusiveAudio';
+
+// Device selection is pure. Importing the Electron launcher downloads a binary in Node.
+vi.mock('electron', () => ({ app: {}, net: {} }));
 
 const internalSpeakers: ExclusiveOutputDevice = {
   id: 'spk-internal',

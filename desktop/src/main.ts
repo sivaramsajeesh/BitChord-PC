@@ -1,7 +1,7 @@
 // First: the `browser` global the extension's lib code expects.
 import { chromeUserAgent, EXTENSION_ORIGIN, extensionStorage, setTabsHost } from './browserShim';
 
-import { app, BrowserWindow, ipcMain, net, protocol, session } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session } from 'electron';
 import { existsSync, statSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,7 +13,7 @@ import { LYRIC_ORIGINS } from '../../extension/lib/lyricHosts';
 import { installRules } from '../../extension/lib/rules';
 import { installEngine, type RequestContext } from './dnr';
 import { releaseMemoryWhileHidden } from './memory';
-import { attachTrayWindow, closeToTray, flushDesktopSettings, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
+import { attachTrayWindow, closeToTray, flushDesktopSettings, isQuitting, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
 import { setUpThumbar, type ThumbarController } from './thumbar';
 import { ensureAppFolders } from './appPaths';
 import { detectDesktopLogHeading } from './deviceInfo';
@@ -337,7 +337,10 @@ function createMainWindow(): void {
     },
   });
 
-  mainWindow.once('ready-to-show', () => mainWindow?.show());
+  const win = mainWindow;
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed() && !isQuitting()) win.show();
+  });
   thumbar?.attach(mainWindow);
   attachTrayWindow(mainWindow);
 
@@ -385,7 +388,9 @@ function createMainWindow(): void {
     for (const { id } of browserWindows()) closeBrowserWindow(id);
   });
 
-  void mainWindow.loadURL(`${PAGE_ORIGIN}/`);
+  void win.loadURL(`${PAGE_ORIGIN}/`).catch((error: unknown) => {
+    if (!win.isDestroyed() && (error as NodeJS.ErrnoException)?.code !== 'ERR_ABORTED') startupFailed(error);
+  });
   if (DEV) mainWindow.webContents.openDevTools({ mode: 'detach' });
 }
 
@@ -397,7 +402,12 @@ function showMainWindow(): void {
   mainWindow.focus();
 }
 
-app.on('second-instance', showMainWindow);
+function startupFailed(error: unknown): void {
+  if (isQuitting()) return;
+  console.error('BitChord startup failed', error);
+  dialog.showErrorBox('BitChord could not start', error instanceof Error ? error.message : String(error));
+  app.quit();
+}
 
 /** The page's Settings → Desktop section (app/src/desktop.ts, through preload.ts). */
 async function serveDesktopSettings(): Promise<void> {
@@ -576,7 +586,8 @@ app.whenReady().then(async () => {
 
   createMainWindow();
   app.on('activate', showMainWindow);
-});
+  app.on('second-instance', showMainWindow);
+}).catch(startupFailed);
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
