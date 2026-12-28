@@ -1,0 +1,98 @@
+name: Stability prerelease
+on:
+  push:
+    branches: [stability]
+    paths: ['.github/workflows/stability.yml']
+
+permissions:
+  contents: read
+concurrency: stability-prerelease
+env:
+  VERSION: 1.12.0-stability.1
+jobs:
+  package:
+    if: github.repository == 'sivaramsajeesh/BitChord-PC' && contains(github.event.head_commit.message, '[stability-release]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: win }
+          - { os: ubuntu-latest, target: linux }
+          - { os: macos-latest, target: mac }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install -g pnpm@11.25.0
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @bitchord/extension postinstall
+      - if: runner.os == 'Linux'
+        run: pnpm typecheck && pnpm test
+      - if: runner.os == 'Windows'
+        run: npx --yes node-gyp install
+      - name: Build desktop
+        working-directory: desktop
+        env:
+          BITCHORD_CUSTOM_SERVER_ONLY: '1'
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm pkg set version="$VERSION"
+          pnpm run build:app
+          if [[ "$RUNNER_OS" == Windows ]]; then test -s out/wasapi_exclusive.node; fi
+          pnpm exec electron-builder --${{ matrix.target }} --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/*.exe
+            desktop/release/*.dmg
+            desktop/release/*.deb
+            desktop/release/*.AppImage
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+      - name: Verify installers and publish the prerelease
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for pattern in '*x64.exe' '*arm64.dmg' '*x64.dmg' '*x64.deb' '*x64.AppImage'; do
+            files=( $pattern )
+            [[ ${#files[@]} == 1 ]] && test -s "${files[0]}" || exit 1
+          done
+          sha256sum -- * > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          tag="v$VERSION"
+          cat > ../notes.md <<'NOTES'
+          Unofficial BitChord PC stability build based on v1.12. Includes fixes for startup and tray failures, settings recovery, download filenames, library scans and BitChord Connect synchronization.
+
+          **Downloads** — Windows x64 EXE, Linux x64 AppImage or DEB, macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads with SHA256SUMS.
+
+          **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
+          NOTES
+          gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
+          gh release view "$tag" --json assets --jq '.assets[] | [.name,.digest] | @tsv' | sort > ../remote
+          sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
+          diff -u ../local ../remote
+          gh release edit "$tag" --draft=false --prerelease --latest=false
