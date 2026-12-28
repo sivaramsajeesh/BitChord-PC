@@ -7,20 +7,19 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: stability-prerelease
+  group: stability-prerelease-${{ contains(github.event.head_commit.message, '[retry-mac-52372678704]') }}
   cancel-in-progress: true
 env:
+  SOURCE: ${{ contains(github.event.head_commit.message, '[retry-mac-52372678704]') && '81a0cd70fe85b96bf0c87a8778f76c1d5df12878' || github.sha }}
   VERSION: 1.12.0-stability.1
 jobs:
   package:
     if: github.repository == 'sivaramsajeesh/BitChord-PC' && contains(github.event.head_commit.message, '[stability-release]')
+    # A macOS queue retry must use the same source revision as both existing artifacts.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: windows-latest, target: win }
-          - { os: ubuntu-latest, target: linux }
-          - { os: macos-latest, target: mac }
+        include: ${{ fromJSON(contains(github.event.head_commit.message, '[retry-mac-52372678704]') && '[{"os":"macos-15-intel","target":"mac"}]' || '[{"os":"windows-latest","target":"win"},{"os":"ubuntu-latest","target":"linux"},{"os":"macos-latest","target":"mac"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -29,6 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.SOURCE }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -65,7 +65,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     steps:
+      - uses: actions/download-artifact@v4
+        if: contains(github.event.head_commit.message, '[retry-mac-52372678704]')
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52372678704
+          artifact-ids: 18081952898,18080779266
+          path: installers
+          merge-multiple: true
       - uses: actions/download-artifact@v4
         with:
           pattern: installer-*
@@ -93,7 +102,7 @@ jobs:
 
           **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork shares the upstream app's data locations.
           NOTES
-          gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
+          gh release create "$tag" --draft --prerelease --target "$SOURCE" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
           api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
           gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
           sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
