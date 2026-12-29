@@ -1,21 +1,13 @@
-name: Stability prerelease
-# For a new prerelease, bump VERSION and include [stability-release] in the commit message.
-# Ordinary branch pushes do not publish.
+name: Stability installer build
 on:
   push:
-    branches: [stability]
-    paths: ['.github/workflows/stability.yml']
-
+    branches: [stability-build-49e1a6b]
 permissions:
   contents: read
-concurrency:
-  group: stability-prerelease
-  cancel-in-progress: true
 env:
-  VERSION: 1.12.0-stability.1
+  VERSION: 1.12.0-stability.2-ci.49e1a6b
 jobs:
   package:
-    if: github.repository == 'sivaramsajeesh/BitChord-PC' && contains(github.event.head_commit.message, '[stability-release]')
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: 49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
@@ -65,47 +58,3 @@ jobs:
             desktop/release/*.dmg
             desktop/release/*.deb
             desktop/release/*.AppImage
-  publish:
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: installer-*
-          path: installers
-          merge-multiple: true
-      - name: Verify installers and publish the prerelease
-        working-directory: installers
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for pattern in \
-            "BitChord-Stability-${VERSION}-win-x64.exe" \
-            "BitChord-Stability-${VERSION}-mac-arm64.dmg" \
-            "BitChord-Stability-${VERSION}-mac-x64.dmg" \
-            "BitChord-Stability-${VERSION}-linux-amd64.deb" \
-            "BitChord-Stability-${VERSION}-linux-x86_64.AppImage"; do
-            files=( $pattern )
-            [[ ${#files[@]} == 1 ]] && test -s "${files[0]}" || exit 1
-          done
-          sha256sum -- * > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          tag="v$VERSION"
-          cat > ../notes.md <<'NOTES'
-          Unofficial BitChord PC stability build based on v1.12. Includes fixes for startup and tray failures, settings recovery, download filenames, library scans and BitChord Connect synchronization.
-
-          **Downloads** — Windows x64 EXE, Linux x64 AppImage or DEB, macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads with SHA256SUMS.
-
-          **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork uses its own isolated BitChord Stability app identity and data directories (with an opt-in, copy-only importer in Settings for non-secret preferences and optional audio models).
-          NOTES
-          gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
-          api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
-          gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
-          sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
-          diff -u ../local ../remote
-          gh api --method PATCH "$api" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
