@@ -36,7 +36,34 @@ export const SLOT_SPECS = Object.freeze({
   ]),
 });
 
-const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
+const VERSION_PATTERN =
+  /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+
+function isValidSemverVersion(version) {
+  if (typeof version !== 'string' || !VERSION_PATTERN.test(version)) return false;
+  const dash = version.indexOf('-');
+  if (dash < 0) return true;
+  // Also reject leading-hyphen prerelease identifiers (e.g. `1.12.0--1`).
+  return !version
+    .slice(dash + 1)
+    .split('.')
+    .some((id) => id.startsWith('-'));
+}
+
+/**
+ * Validates that [version] is a strict SemVer 2.0 version (without build
+ * metadata, leading `v`, or leading-hyphen prerelease identifiers). Optionally
+ * requires a prerelease identifier.
+ */
+export function validateSemverVersion(version, { requirePrerelease = false } = {}) {
+  if (!isValidSemverVersion(version)) {
+    throw new Error(`Invalid SemVer version "${String(version)}".`);
+  }
+  if (requirePrerelease && !version.includes('-')) {
+    throw new Error(`Version "${version}" must include a prerelease identifier.`);
+  }
+  return version;
+}
 const MANIFEST_LINE_PATTERN = /^([0-9a-f]{64})  ([^/\r\n\\]+)$/;
 const BUILDER_EXTRA_FILE_PATTERNS = [
   /\.blockmap$/i,
@@ -110,7 +137,7 @@ export function verifyArtifacts({
     throw new Error('Missing required --dir <path>.');
   }
   const slots = slotsForTarget(target);
-  if (expectedVersion !== undefined && !VERSION_PATTERN.test(expectedVersion)) {
+  if (expectedVersion !== undefined && !isValidSemverVersion(expectedVersion)) {
     throw new Error(`Invalid --expected-version "${expectedVersion}".`);
   }
 
@@ -150,7 +177,7 @@ export function verifyArtifacts({
     }
 
     const { slot, version } = slotMatch;
-    if (!VERSION_PATTERN.test(version)) {
+    if (!isValidSemverVersion(version)) {
       errors.push(`Invalid version "${version}" in filename: ${name}`);
       continue;
     }

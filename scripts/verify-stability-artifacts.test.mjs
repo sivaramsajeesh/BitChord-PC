@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SLOT_SPECS,
   generateChecksums,
+  validateSemverVersion,
   verifyArtifacts,
   verifyChecksums,
 } from './verify-stability-artifacts.mjs';
@@ -72,7 +73,7 @@ describe('verify-stability-artifacts', () => {
     );
   });
 
-  for (const version of ['1.12.0', '1.12.0-stability.3', '1.12.0-ci.abcdef0']) {
+  for (const version of ['1.12.0', '1.12.0-stability.3', '1.12.0-stability.10', '1.12.0-ci.abcdef0', '1.12.0-stability.3-ci.abcdef0']) {
     it(`accepts a valid 5-file set for ${version} and produces/verifies deterministic SHA256SUMS`, () => {
       const names = writeFullSet(installersDir, version);
       const result = verifyArtifacts({ dir: installersDir, expectedVersion: version });
@@ -185,13 +186,49 @@ describe('verify-stability-artifacts', () => {
       () => verifyArtifacts({ dir: installersDir, expectedVersion: '1.12.0-ci.abcdef0' }),
       /expected version/i,
     );
+    const badVersions = [
+      'v1.12.0',
+      'V1.12.0',
+      '01.2.3',
+      '1.02.3',
+      '1.2.0-01',
+      '1.12.0-',
+      '1.12.0-stability.',
+      '1.12.0--1',
+      '1.12.0-stability..1',
+      '1.12.0+build',
+    ];
+    for (const badVersion of badVersions) {
+      assert.throws(
+        () => verifyArtifacts({ dir: installersDir, expectedVersion: badVersion }),
+        /invalid.*version/i,
+        `expected rejection for --expected-version ${badVersion}`,
+      );
+      assert.throws(
+        () => validateSemverVersion(badVersion),
+        /invalid.*version/i,
+        `expected validateSemverVersion rejection for ${badVersion}`,
+      );
+    }
     assert.throws(
-      () => verifyArtifacts({ dir: installersDir, expectedVersion: 'v1.12.0' }),
-      /invalid.*version/i,
+      () => validateSemverVersion('1.12.0', { requirePrerelease: true }),
+      /prerelease/i,
     );
+    assert.equal(validateSemverVersion('1.12.0-stability.10', { requirePrerelease: true }), '1.12.0-stability.10');
+    assert.equal(validateSemverVersion('1.12.0-stability.3-ci.abcdef0', { requirePrerelease: true }), '1.12.0-stability.3-ci.abcdef0');
     const badSub = mkdtempSync(join(tempRoot, 'bad-ver-'));
     writeFullSet(badSub, 'v1.12.0');
     assert.throws(() => verifyArtifacts({ dir: badSub }), /invalid.*version/i);
+  });
+
+  it('rejects spoofed double-suffix filename under --expected-version', () => {
+    writeFullSet(installersDir, '1.12.0');
+    rmSync(join(installersDir, 'BitChord-Stability-1.12.0-win-x64.exe'));
+    writeArtifact(installersDir, 'BitChord-Stability-1.12.0-win-x64-win-x64.exe');
+    assert.throws(
+      () => verifyArtifacts({ dir: installersDir, expectedVersion: '1.12.0' }),
+      /version mismatch/i,
+    );
   });
 
   it('allows only the matching builder icon cache during per-platform verification', () => {
@@ -318,6 +355,16 @@ describe('verify-stability-artifacts', () => {
 
     writeFileSync(manifestPath, validLines.slice(0, 2).join('\n') + '\n\n' + validLines.slice(2).join('\n') + '\n');
     assert.throws(() => verifyChecksums(result, manifestPath), /malformed|blank/i);
+
+    // Uppercase hex digest
+    const upper = [...validLines];
+    upper[0] = upper[0].slice(0, 64).toUpperCase() + upper[0].slice(64);
+    writeFileSync(manifestPath, upper.join('\n') + '\n');
+    assert.throws(() => verifyChecksums(result, manifestPath), /malformed/i);
+
+    // Missing trailing LF
+    writeFileSync(manifestPath, validLines.join('\n'));
+    assert.throws(() => verifyChecksums(result, manifestPath), /malformed|trailing LF/i);
 
     assert.equal(names.length, 5);
   });
