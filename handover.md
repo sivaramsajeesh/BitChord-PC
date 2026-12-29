@@ -1,6 +1,6 @@
 # BitChord PC stability fork · Engineering handover
 
-Updated 29 December 2026 after build-only validation. Read [agent.md](agent.md) first. The published baseline remains `49e1a6b`. The latest validated build is `b6373e2`. The subsequent handoff refresh changes only these three Markdown files.
+The last published source is `49e1a6b`. The last five-installer validation ran at `b6373e2`. The release hardening described below was integrated after `a8998bc` and tested locally. Read [agent.md](agent.md) and [todo.md](todo.md) before continuing.
 
 ## 1. Product and scope
 
@@ -15,7 +15,7 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) | Personal fork, `origin/stability`. [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) is upstream. Original base was upstream v1.12 at `8d66c75`. |
 | [First prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Tag `v1.12.0-stability.1` at `2833aa9`. Packaged `81a0cd7` with the initial fixes from `281097c`. The release tag differed from the packaged source only in workflow code. |
 | [Second prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) | Tag `v1.12.0-stability.2` and all five package checkouts point to `49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44`. Embedded version `1.12.0-stability.2-ci.49e1a6b`. |
-| Validated baseline | Six commits after `853c6b9` landed through `8fe0ab7`. The three fixes from `stability-validate/ci-check` fast-forwarded `stability` to `b6373e2`. The release workflow and both prereleases were unchanged. |
+| Current integration | Start from origin/stability. The local release-hardening branch at `4a8890d` includes `a8998bc`. Its changes are integrated. GitHub connector commits may have different IDs. Compare trees before replaying any work. |
 
 ### Changes after stability.2
 
@@ -122,7 +122,7 @@ Most product features above pre-existed. The application patch focused on failur
 
 ## 5. Reproduce locally
 
-Use Bash syntax below. The host used Node v24.24.0 and pnpm 11.25.0. Root package.json asks for Node >=22 and pnpm@12.11.2, whereas stability.yml installs Node 24 and pnpm 11.25.0. Record actual versions. Package manager wrappers may select a different version. Do not rewrite the lockfile solely to silence a mismatch. On a new system install Node 24 with npm and pnpm available. The handoff host had pnpm but no standalone npm or gh executable in PATH. The second publication used the GitHub connector and a dedicated Actions job.
+Use Bash syntax below. Local verification used Node 24 and pnpm 11.25.0. The root manifest declares pnpm 12.11.2. Packaging jobs use pnpm/action-setup before Node 24 cache setup. Dependency-free jobs disable package-manager caching. Record actual versions and preserve the frozen lockfile.
 
 ```bash
 node --version
@@ -199,7 +199,22 @@ Outputs include `desktop/out`, `desktop/renderer` and `desktop/release`. For an 
 | **Total** | **641 passed in 102 files, 0 failed, 0 skipped**. The extension is typechecked. It has no separate Vitest suite in this count. |
 | Build | Fork renderer, Electron main and preload built locally. Unpacked Linux packaging and archive verification passed. The Windows CI job checked the native module. See section 7 for the five release packages. |
 
-### Validation after stability.2
+### Release hardening after the validation build
+
+The integrated source tree before this documentation refresh matches local `4a8890d` (tree `a84f0cf067318a25e8edf945d91d49b4094bf3c3`). It changes the release workflow, scripts and engineering notes. The application and build-only workflow are unchanged.
+
+- `.github/workflows/stability.yml` separates preflight, package, verification and environment-gated publication. Only an exact version-matched non-merge release subject on the workflow path or explicit confirmed dispatch can request a release. Ordinary documentation and integration commits must skip packaging and publication.
+- `scripts/check-release-environment.sh` and `scripts/release-guards.mjs` verify reviewer identities and one exact stability deployment branch before packaging and again before writes. The original flat policy fixtures missed GitHub’s paginated object format. Corrected fixtures test missing and malformed data, extra branches and denied API calls. Both parent-count checks fetch two levels of history.
+- Draft recovery rejects unrelated assets and preserves matching files. Replacing known mismatches requires explicit authorization. Publication checks uploaded state and digests for five installers plus the manifest. Never rerun historical publishing jobs.
+- `scripts/verify-macos-bundle.mjs` checks architecture, main and nested binaries, signed pages and app.asar. Regression coverage includes truncated helpers. Synthetic checks cannot confirm Gatekeeper, notarization or native launch.
+
+**Local evidence.** All 670 workspace tests passed (531 app, 135 desktop, 4 shared), as did typechecking and the fork desktop build. All 63 release tests passed on the candidate and again after the merge. That gives 733 distinct passing tests. Both workflows parsed, 16 release and 12 validation shell blocks passed bash syntax checks, and the shared guard passed offline mock CLI tests. Antigravity’s earlier 17 simulated flows preceded the final guard changes. Repeat the full simulations on the integrated revision before relying on them. Actionlint was unavailable.
+
+```bash
+node --test scripts/{release-guards,verify-release-workflow,verify-stability-artifacts,verify-macos-bundle}.test.mjs
+```
+
+### Earlier validation after stability.2
 
 [Actions run 52537133168](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52537133168) at `b6373e2` passed all four jobs. The CI version is `1.12.0-ci.b6373e2`. Linux passed typechecking and 670 tests (531 app, 135 desktop, 4 shared). The local workspace suite passed across 103 files, and the fork desktop build passed. The independent Node verifier suite passed 18/18 locally.
 
@@ -252,7 +267,7 @@ Use the manifest from the same release as the selected installer. In a clean Lin
 3. [Mac workflow cd29fcc](https://github.com/sivaramsajeesh/BitChord-PC/blob/cd29fcc3f090345989fc3aa05da212777657e42d/.github/workflows/stability.yml) used Electron Builder on Ubuntu, rcodesign and the DMG builder. It checked architectures, the executable and app.asar, main executable signature page hashes, and both disk images with 7-Zip. These are the Mac packages that shipped.
 4. After explicit approval, the [publication job](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52469877978) verified the three archive SHA-256 values and the five expected, nonempty files. It generated SHA256SUMS, staged a draft, compared all six uploaded digests with local values and published with prerelease enabled and latest disabled. A separate public API check matched the downloaded checksum manifest to all five assets and verified both release tags. The previous release ID, metadata, asset IDs, sizes and digests remained unchanged.
 
-**Future CI warning.** On `stability`, `.github/workflows/stability.yml` still sets VERSION to `1.12.0-stability.1` and lacks the cache correction. It listens for pushes changing that workflow path and gates packaging on the head commit message containing `[stability-release]`. The publish job follows successful packaging. The build branch ends in a one-time publisher with pinned IDs. Do not replay it. Future work should separate build and publication, correct setup order and select a fresh version only after authorization. Documentation-only pushes do not trigger these jobs.
+**Historical warning.** The old release workflow had stale version and caching settings. The integrated workflow supersedes it. The old one-off publication branch must stay retired.
 
 ### First prerelease history
 
@@ -275,6 +290,6 @@ Use the manifest from the same release as the selected installer. In a clean Lin
 
 ## 8. Resumption record
 
-Inspect `git status -sb`, `git worktree list` and `git log --oneline -12`. Antigravity’s separate `ci/release-hardening` worktree was based on `b05f682` with pending changes during integration. Recheck its state and compare against current stability before review. Preserve unrelated edits and do not reapply the three CI fixes. Follow [native tests](todo.md#1-validate-migration-and-installation) and [release readiness](todo.md#3-prepare-a-repeatable-build). Keep both existing prereleases intact.
+Inspect `git status -sb`, `git worktree list` and `git log --oneline -12`. Start a fresh isolated branch from origin/stability for further work. Review [release procedures](docs/ci-release-hardening.md). The GitHub environment, token access, real approval behavior and end-to-end release job remain unverified. Keep both published prereleases intact.
 
 The handover is repository-based. Neither a running agent session nor credentials were transferred. Both tools worked in separate checkouts. Fetch the current branch and compare source trees before integrating any outstanding local work. The earlier patches and source archives predate the public commit IDs.

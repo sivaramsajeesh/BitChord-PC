@@ -4,7 +4,7 @@ The published baseline is [v1.12.0-stability.2](https://github.com/sivaramsajees
 
 ## 1. Validate migration and installation
 
-**Next step** — validate the explicit preference import in disposable native profiles. Check that no fields start selected, cancellation leaves both profiles intact, selected changes survive relaunch and stale edits block import or undo. Record OS-specific results separately.
+**Next step** — rehearse the integrated release guards offline with fake GitHub responses and build the current desktop fork locally. Follow section 3 before any future remote validation. Then exercise explicit settings import on native devices.
 
 ```bash
 pnpm --dir desktop exec vitest run src/appIdentity.test.ts src/appPaths.test.ts src/migration.test.ts
@@ -33,8 +33,10 @@ pnpm --dir app exec vitest run src/pages/SettingsPage.test.tsx src/pages/Downloa
 - [x] [Actions run 52537133168](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52537133168) verified `1.12.0-ci.b6373e2` on GitHub Actions. All four jobs passed. Five SHA-256 checks passed. The three validation fixes are integrated on stability.
 - [x] Verified the Windows icon cache exception, strict combined manifest and dependency-free checksum setup. The macOS fallback ran on Linux. Local installer verifier tests passed 18/18.
 - [ ] Run a native Mac build when hosted capacity is available. Omit the cross-packaging marker. Verify nested helpers, architecture, signing and launch on each supported Mac.
-- [ ] Review Antigravity’s isolated release work against updated stability. Check for lost verifier safeguards or cache fixes, publication gates, tag and draft collisions, and version alignment. Keep validation read-only. Require separate authorization for any publication.
-- [ ] Before any future authorized release, replace the stale workflow VERSION, align tag and embedded version, check that the new tag is unused, refresh notes, and test draft recovery and digest verification. Avoid hardcoded prior artifact IDs. The one-time build branch ends in a publication workflow and should not be reused unchanged.
+- [x] Integrated release hardening through local 4a8890d. All 63 release tests passed after merging. The candidate also passed 670 workspace tests, typechecking and the fork build. Both workflows passed YAML and shell syntax checks.
+- [ ] Rerun full fake-GitHub preflight and publish scenarios with the updated policy endpoint fixtures. Test revoked approval policy between stages, interrupted drafts, unrelated assets, missing or bad digests, duplicates and API failures. Require zero real writes. Run actionlint when available.
+- [ ] Review whether build-only validation should also run the new nested Mac verifier and all four script suites. The earlier five-installer run predates this hardening. Obtain authorization before remote execution.
+- [ ] Before any separately authorized publication, verify the stability-release environment, required reviewers, exact stability branch rule and token read access. Confirm the proposed v1.12.0-stability.3 tag is unused, draft state is known, notes are accurate and embedded versions match. Do not reuse older CI installers or historical publishing jobs.
 - [ ] Decide with the maintainer whether to provide a party endpoint, authenticated add-ons, Last.fm and platform signing or notarization. Never put credentials in source or handoff files.
 
 ## 4. Continue the code review
