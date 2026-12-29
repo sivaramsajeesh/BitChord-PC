@@ -1,4 +1,4 @@
-name: Stability installer build
+name: Stability macOS installer build
 on:
   push:
     branches: [stability-build-49e1a6b]
@@ -8,14 +8,7 @@ env:
   VERSION: 1.12.0-stability.2-ci.49e1a6b
 jobs:
   package:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, target: win }
-          - { os: ubuntu-latest, target: linux }
-          - { os: macos-latest, target: mac }
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     defaults:
       run:
@@ -32,10 +25,6 @@ jobs:
       - run: npm install -g pnpm@11.25.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @bitchord/extension postinstall
-      - if: runner.os == 'Linux'
-        run: pnpm typecheck && pnpm test
-      - if: runner.os == 'Windows'
-        run: npx --yes node-gyp install
       - name: Build desktop
         working-directory: desktop
         env:
@@ -45,17 +34,84 @@ jobs:
           BITCHORD_UPDATE_CHANNEL: disabled
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
+          set -euo pipefail
           npm pkg set version="$VERSION"
           pnpm run build:app
-          if [[ "$RUNNER_OS" == Windows ]]; then test -s out/wasapi_exclusive.node; fi
-          pnpm exec electron-builder --config electron-builder.stability.yml --${{ matrix.target }} --publish never
+          pnpm exec electron-builder --config electron-builder.stability.yml --mac dir --arm64 --x64 --publish never -c.mac.identity=null
+          mkdir -p "$RUNNER_TEMP/diskimage"
+          cd "$RUNNER_TEMP/diskimage"
+          curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o signing.tar.gz
+          echo 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  signing.tar.gz' | sha256sum -c -
+          tar -xzf signing.tar.gz --strip-components=1 apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign
+          go mod init local/build
+          go get github.com/leaanthony/dmg/dmg@v0.0.0-20260731075144-3d3581c3dfa3
+          cat > main.go <<'GO'
+          package main
+          import ("github.com/leaanthony/dmg/dmg"; "os")
+          func main() {
+            err := dmg.Build(dmg.Options{
+              VolumeName: "BitChord Stability",
+              OutputPath: os.Args[2],
+              Files: map[string]string{"BitChord Stability.app": os.Args[1]},
+              AddApplicationsSymlink: true,
+              Window: dmg.WindowConfig{X:200, Y:200, Width:540, Height:380},
+              Icon: dmg.IconConfig{Size:96, TextSize:12, GridSpace:100},
+              IconPositions: map[string]dmg.IconPosition{"BitChord Stability.app":{X:150,Y:180},"Applications":{X:390,Y:180}},
+            })
+            if err != nil { panic(err) }
+          }
+          GO
+          go build -o make-dmg .
+          root="$GITHUB_WORKSPACE/desktop"
+          for arch in arm64 x64; do
+            folder=mac-arm64
+            cpu=arm64
+            if [[ "$arch" == x64 ]]; then folder=mac; cpu=x86_64; fi
+            app="$root/release/$folder/BitChord Stability.app"
+            exe="$app/Contents/MacOS/BitChord Stability"
+            file "$exe" | grep "$cpu"
+            test -s "$app/Contents/Resources/app.asar"
+            ./rcodesign sign -e "$root/build/entitlements.mac.plist" "$app"
+            # Verify the ad-hoc CodeDirectory and each signed page. No CMS certificate is present.
+            python3 - "$exe" <<'PY'
+          import hashlib, struct, sys
+          data = open(sys.argv[1], "rb").read()
+          assert data[:4] == bytes.fromhex("cffaedfe")
+          pos = 32
+          for _ in range(struct.unpack_from("<I", data, 16)[0]):
+              cmd, size = struct.unpack_from("<II", data, pos)
+              if cmd == 0x1d:
+                  offset, length = struct.unpack_from("<II", data, pos + 8)
+                  break
+              pos += size
+          else:
+              raise ValueError("missing code signature")
+          sig = data[offset:offset+length]
+          magic, size, count = struct.unpack_from(">3I", sig)
+          assert magic == 0xfade0cc0 and size <= length
+          slots = dict(struct.iter_unpack(">II", sig[12:12+8*count]))
+          cd = sig[slots[0]:]
+          magic, size, version, flags, hashes, ident, special, pages, limit = struct.unpack_from(">9I", cd)
+          assert magic == 0xfade0c02 and flags & 2 and limit == offset
+          width, algo, _, shift = cd[36:40]
+          assert algo == 2 and width == 32 and 0 < shift <= 16
+          block = 1 << shift
+          assert pages == (limit + block - 1) // block
+          for i in range(pages):
+              actual = hashlib.sha256(data[i*block:min(limit,(i+1)*block)]).digest()
+              assert actual == cd[hashes+i*width:hashes+(i+1)*width]
+          print("Verified ad-hoc signature page hashes", pages)
+          PY
+            image="$root/release/BitChord-Stability-$VERSION-mac-$arch.dmg"
+            ./make-dmg "$app" "$image"
+            7z t "$image" > "$arch-test.log" || { tail -40 "$arch-test.log"; exit 1; }
+            7z l "$image" > "$arch-list.log"
+            grep 'BitChord Stability.app/Contents/MacOS/BitChord Stability$' "$arch-list.log"
+            grep 'BitChord Stability.app/Contents/Resources/app.asar$' "$arch-list.log"
+          done
       - uses: actions/upload-artifact@v6
         with:
-          name: installer-${{ matrix.target }}
+          name: installer-mac
           if-no-files-found: error
           compression-level: 0
-          path: |
-            desktop/release/*.exe
-            desktop/release/*.dmg
-            desktop/release/*.deb
-            desktop/release/*.AppImage
+          path: desktop/release/*.dmg
