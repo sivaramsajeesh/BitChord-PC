@@ -1,45 +1,43 @@
 # BitChord PC stability fork · Engineering handover
 
-Snapshot verified 29 December 2026 local time, 28 December UTC. Begin with [agent.md](agent.md). [todo.md](todo.md) contains the reproduction, priorities and acceptance checks. Paths below are relative to the repository root unless explicitly marked otherwise.
+Updated after the 29 December 2026 publication. Read [agent.md](agent.md) first and use [todo.md](todo.md) for prioritized acceptance checks. The tested application baseline is `49e1a6b`. The documentation commit that contains this refresh changes only the three handoff files.
 
 ## 1. Product and scope
 
 BitChord PC is an unofficial desktop YouTube Music client with a React renderer and an Electron desktop host. The same application can run on the web with an extension. The user wants an independently maintained, better-tested PC fork. They asked for deep review of existing code, error diagnosis, targeted improvements, a personal GitHub fork, and installers from stability on Windows, Linux and macOS published as a prerelease. They corrected “Bitcode” to BitChord. The Android application and Bitchord-Desktop-Revived are separate projects.
 
-The GitHub fork and prerelease are complete. The stability goal remains open. Work covered high-risk paths, type checking, automated regression tests, packaging and a short Linux launch check. There has been no exhaustive line-by-line audit, native three-OS acceptance pass or long-duration stability certification. The user requested a detailed, transferable record without unrelated edits or secrets. No new product features were requested in the handoff turn.
+The fork has two public prereleases. Installation on real devices, long-running playback and a complete source audit remain open. Treat each release as immutable. Recheck the branch before starting new work.
 
 ## 2. Source of truth and Git state
 
-| Item | Verified state |
+| Reference | Meaning |
 |---|---|
-| Checkout | Run commands at the root of a clone of the stability branch. |
-| Personal fork, origin | [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC) |
-| Upstream | [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) |
-| Active branch | [stability](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) tracks origin/stability. Before the documentation commit, local HEAD and the live remote both pointed to `85351ad217c6227aa17ac66f1e1162d778afcb5b` |
-| Default branch | The fork's main is `36bc8d4`. Local main tracks upstream/main. Do not mistake main for this release. |
-| Base | Upstream tag v1.12 at `8d66c75`, six commits beyond the originally cloned main. Chosen over the untagged v1.12.1 branch. |
-| Application fixes | `281097ca3194a2d62dd582738ccfabcc71bcf0cd` changed 13 files, +289 / −92. No later committed application changes as of this snapshot. |
-| Original local copy | Local-only stability-local at `76b4f7f`. The GitHub connector recreated the commit with different metadata. Both trees are `7f0cd1db400fe34afbad6d1f21f458ab0df3fbea`. Do not merge them to recover changes. |
-| Packaged sources | `81a0cd70fe85b96bf0c87a8778f76c1d5df12878` for all platforms |
-| [Published prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Remote tag `v1.12.0-stability.1` targets `2833aa9f581dcb7e546c6dff8d90ef3f40a47497`. Published 2026-12-28 20:24:27 UTC. Public, prerelease true, draft false. The only difference from the build revision is the workflow. |
-| Handoff changes | Before documentation, clean working tree, no staged files and no branch divergence. The handoff commit adds only agent.md, handover.md and todo.md at the repository root. No application or workflow files changed. |
+| [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) | Personal fork, `origin/stability`. [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) is upstream. Original base was upstream v1.12 at `8d66c75`. |
+| [First prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Tag `v1.12.0-stability.1` at `2833aa9`. Packaged `81a0cd7` with the initial fixes from `281097c`. The release tag differed from the packaged source only in workflow code. |
+| [Second prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) | Tag `v1.12.0-stability.2` and all five package checkouts point to `49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44`. Embedded version `1.12.0-stability.2-ci.49e1a6b`. |
+| Documentation baseline | Clean `stability` tracking `origin/stability` at `49e1a6b` before this edit. No outstanding integration edits. The tag still contains the earlier handoff. Follow the branch for current documents. |
 
-The locally available tags at inspection were v1.11 and v1.12. The prerelease tag was verified using git ls-remote. Fetch selectively if needed. The repository contains a GPLv3 license and upstream attribution. Preserve them.
+### Commit map
+
+GitHub's connector recreated the four local commits because local Git had no push credentials. The file tree SHA matched for each pair. The integration checkout retained the original series on `stability-local-7c37ab2`. Avoid cherry-picking those changes twice.
+
+| Published on stability | Original local ID | Scope |
+|---|---|---|
+| [387300b](https://github.com/sivaramsajeesh/BitChord-PC/commit/387300ba77835fbfde8b76a633858c3668f526fa) | `e17804e` | Antigravity isolated the updater and release links. |
+| [b161d13](https://github.com/sivaramsajeesh/BitChord-PC/commit/b161d130ed807ddd564b89f224d48b76ef140f35) | `b4598f2` | Antigravity isolated identity, paths and packaging and added optional migration. |
+| [60d57d8](https://github.com/sivaramsajeesh/BitChord-PC/commit/60d57d8ca90ed145373ff7c600151b4f39b339c3) | `dcd9713` | Codex integrated Connect, playback, downloads, scanning and regression tests. |
+| [49e1a6b](https://github.com/sivaramsajeesh/BitChord-PC/commit/49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44) | `7c37ab2` | Codex corrected the displayed download and deletion paths after integration. |
 
 ```bash
 git status --short --branch
+git branch -vv
 git diff --stat
 git diff --cached --stat
-git branch -vv
-git ls-remote origin refs/heads/stability refs/tags/v1.12.0-stability.1
-git fetch origin tag v1.12.0-stability.1
-git diff --stat 8d66c75 281097c
-git diff --name-only 81a0cd7 2833aa9
-git diff --name-only 2833aa9 85351ad
-git show 281097c -- desktop/src/downloads.ts
+git ls-remote origin refs/heads/stability 'refs/tags/v1.12.0-stability.*'
+git log --oneline cf04ff6..49e1a6b
+git diff --stat cf04ff6 49e1a6b
+git diff --name-only 49e1a6b HEAD
 ```
-
-A fresh clone of the stability branch includes all three documents. The earlier prerelease tag does not. The older local source and Linux tarballs, Stability-review.md and local SHA256SUMS in the parent outputs folder predate the Actions publication. The GitHub release has its own checksums. Use the live branch for development.
 
 ## 3. Architecture and ownership
 
@@ -68,12 +66,16 @@ A fresh clone of the stability branch includes all three documents. The earlier 
 | desktop/src/updateRelease.ts, updates.ts, app/src/shell/UpdateDialog.tsx | Release source and version comparison, platform selection, download verification, installation and UI |
 | desktop/scripts/dev.mjs, build.mjs, desktop/electron-builder.yml | Local Vite/Electron launcher, output bundles and renderer copying, installer formats, identity and targets |
 | .github/workflows/{checks,desktop,stability}.yml | General checks, upstream release process and fork prerelease process. Review actual triggers before dispatching. |
+| desktop/src/appIdentity.ts, desktop/electron-builder.stability.yml, desktop/build/installer.stability.nsh | Runtime profile and product identity, packaging overrides and fork-specific NSIS behavior |
+| desktop/src/migration.ts, app/src/pages/SettingsPage.tsx | Preview, selection, copying, per-item outcomes and the migration UI. Main and preload connect the two layers. |
 
-**Storage.** appRoot() uses the OS Music directory plus BitChord, or BitChord-Dev with --dev. Subdirectories are cache, config, thumbnails, songs and lyrics. If music path lookup throws, it uses home/Music. Settings and playback use config/settings.json and config/playback.json. Reads choose the newest parseable copy between the main path and userData/config. Atomic writes fall back to userData/config on failure. Separate Electron userData files include bitchord-desktop.json and bitchord-extension.json. The development Music directory alone does not isolate every store. Do not bundle any profile data.
+**Storage.** `appPaths.ts` resolves the OS Music directory or falls back to home/Music if lookup throws. The fork uses `BitChord-Stability` and the upstream build uses `BitChord`. Each root contains cache, config, thumbnails, songs and lyrics. Settings and playback read the newest parseable copy of `config/settings.json` or `config/playback.json` across the Music root and userData, with atomic write fallback to userData/config. Settings recovery does not guarantee a writable song directory.
 
 **Useful upstream notes.** Check docs/queue-and-player.md, docs/youtube-playback.md, docs/automix.md, docs/youtube-signin.md, docs/lyrics.md, docs/spotify-and-discord.md and desktop/README.md. Prefer executable code if documentation disagrees.
 
 ## 4. What changed and why
+
+### Initial v1.12 fixes
 
 Most product features above pre-existed. The application patch focused on failure handling. Inspect `git show 281097c` for exact code and test changes.
 
@@ -84,13 +86,27 @@ Most product features above pre-existed. The application patch focused on failur
 | Implemented, partial runtime validation | tray.ts catches tray creation and popup load failures, cleans up and turns off hiding if the tray is unusable. main.ts captures the intended window, reports startup or page-load errors and registers second-instance handling after initialization. tray.test.ts simulates a native failure. | The asynchronous popup path, startup hangs and real OS window managers need testing. This does not prove all Windows no-window reports fixed. |
 | Implemented and tested | downloads.ts iterates Unicode code points, caps stems at 150 UTF-16 units and 230 UTF-8 bytes, filters reserved Windows stems and preserves numeric sidecar suffixes. Mixed-case extension handling uses the actual extension when stripping. Long-title failures and mismatched lyrics were reproduced. | Total path length and user permissions depend on the machine. |
 | Implemented and tested | Exclusive open with wx reserves a song filename, retries EEXIST with numbering, closes the handle and removes failed writes. Four simultaneous synthetic saves verify independent contents. The original race was found by inspection and did not fail reliably before the fix. | Abrupt termination is outside the cleanup guarantee. Lyrics and art do not use the same allocation scheme. |
-| Implemented and tested | Song and thumbnail scans run in batches of eight. Per-file tag errors can skip an entry instead of losing the listing. A 120-file test checks completeness. | No large production library benchmark or UI indication for skipped files. |
+| Implemented and extended | The first scanner limited batches to eight and checked 120 files. The second release keeps recognizable files even when optional tag inspection fails. | Production library performance and inaccessible storage require real-world checks. |
 | Implemented and tested | app/src/connect/session.ts detects new peers, forces state/queue publication, subscribes before awaiting the initial snapshot and ignores that snapshot after a newer device snapshot or teardown. session.mute.test.ts reproduces missed queue and stale initialization responses. | Physical phone timeline, buffering and reconnection are unverified. |
 | Implemented and tested | desktop/src/exclusiveAudio.test.ts mocks Electron for pure device-selection tests. app/vite.config.ts explicitly accepts BITCHORD_CUSTOM_SERVER_ONLY=1 to build without a default party endpoint. | Device mocks do not exercise WASAPI. Opting out of the build-time endpoint check does not provision a service. |
 
+### Changes in stability.2
+
+**Update isolation.** The previous upstream latest-release endpoint could offer a same-base stable build while ignoring fork prereleases. `desktop/scripts/build.mjs` injects the repo, channel and flavor. `desktop/src/updateRelease.ts` and `updates.ts` preserve upstream stable defaults. Fork builds use `disabled` and the personal repo. Disabled mode skips cleanup of staged updates, timers and network checks. Release links resolve to the fork. Invalid explicit update settings fail closed. Version notes are scoped by repository and version, and bare stable tags no longer match prerelease suffixes. There is no active fork auto-update feed.
+
+**Identity and installer.** `appIdentity.ts` resolves the build flavor. An invalid explicit flavor fails the build. `main.ts` sets the fork's name and userData before the single-instance lock. The profile is `BitChord Stability`, or `BitChord Stability Dev` in development. The development Music root is `BitChord-Stability-Dev`. Windows and tray labels use the resolved identity. The packaging override uses `io.github.sivaramsajeesh.bitchord-stability`, Linux executable `bitchord-stability` and the `BitChord-Stability-` artifact prefix. The NSIS include omits the legacy upstream uninstall hook. Upstream packaging files remain intact. Connect discovery still uses `_bitchord._tcp`.
+
+**Opt-in migration.** The first prerelease shared upstream locations. An empty new library can mean media remains in the old directory. Back up both profiles before manual testing. When data is detected, **Settings → Import from Upstream BitChord** previews preferences and model sizes. **Copy Selected** invokes sender-checked, fork-only IPC. The importer copies settings, allowlisted non-secret tray/audio preferences and selected models, skips existing destinations and reports per-item outcomes. It leaves originals, songs, artwork, lyrics, cookies, credentials, pairing keys, playback state and update caches alone. Users may separately copy their own media and refresh Downloads. Sign-in and pairing may be required again.
+
+**Download consistency.** `download.ts` guards against stale existence checks, late removal results and old disk listings. Failed removals stay indexed. A linked video ID wins over a duplicate disk ID. Disk-only artist edits refresh names and unrelated album IDs are dropped. `downloads.ts` preserves shared sidecars until the last audio format disappears and avoids deleting them when enumeration fails. The integration pass found hardcoded upstream paths in the deletion prompt. Main passes the resolved Music folder through preload and `DesktopApi` to `DownloadsPage.tsx` and the YouTube playback error message.
+
+**Library scans.** Three overlapping refreshes previously reached 24 simultaneous readers. A running scan now shares one queued follow-up and drains batches of eight. The scanner compares file identity, size and timestamps around tag reads and rechecks directory membership. It retries one unstable snapshot. A second change or an inaccessible directory keeps the previous renderer index and produces guidance. A confirmed empty directory clears the index. Lyrics are indexed with a case-variant filesystem fallback. `mediaTags.ts` checks FLAC block bounds and limits block counts and text sizes for malformed FLAC and MP4 metadata. A change after the final directory check may still require another refresh.
+
+**Connect and recovery.** `session.ts` tracks state and queue deliveries per peer. Failed snapshots retry on later ticks. A late failure cannot invalidate a newer successful attempt. Commands such as Next are never replayed automatically. A stale transfer completion after disconnect cannot take control. When state precedes the queue, the reported song wins, with a single-track fallback for ambiguous matches. Rejected loads restore the paused desktop context. Disconnects recover playable music locally without autoplay. Queue clears and metadata updates propagate, and `player.ts` preserves matching entry IDs. The playhead stops extrapolating after track end and avoids negative elapsed time. Duplicate Play is ignored during loading or buffering. `desktopPlaybackSync.ts` protects buffering tracks during history refreshes and excludes mirrored playback from local resume saves.
+
 ## 5. Reproduce locally
 
-Use Bash syntax below. The host used Node v24.24.0 and pnpm 11.25.0. Root package.json asks for Node >=22 and pnpm@12.11.2, whereas stability.yml installs Node 24 and pnpm 11.25.0. Record actual versions. Package manager wrappers may select a different version. Do not rewrite the lockfile solely to silence a mismatch. On a new system install Node 24 with npm and pnpm available. The handoff host had pnpm but no standalone npm or gh executable in PATH. The GitHub connector and browser were used for publication.
+Use Bash syntax below. The host used Node v24.24.0 and pnpm 11.25.0. Root package.json asks for Node >=22 and pnpm@12.11.2, whereas stability.yml installs Node 24 and pnpm 11.25.0. Record actual versions. Package manager wrappers may select a different version. Do not rewrite the lockfile solely to silence a mismatch. On a new system install Node 24 with npm and pnpm available. The handoff host had pnpm but no standalone npm or gh executable in PATH. The second publication used the GitHub connector and a dedicated Actions job.
 
 ```bash
 node --version
@@ -104,6 +120,16 @@ pnpm test
 The explicit WXT preparation is useful if lifecycle scripts were skipped. It generates extension/.wxt/wxt.d.ts used by desktop/tsconfig.json. Missing Browser namespace errors were fixed by this step. With a deliberately script-disabled install, prepare WXT and install the pinned Electron binary before launching. The earlier local setup used `pnpm install --ignore-scripts --frozen-lockfile` and `node desktop/node_modules/electron/install.js`. That requires network and writable package caches.
 
 ### Development and diagnostics
+
+Set these values in the shell used for development or packaging. The defaults otherwise select upstream identity and update behavior. These settings reproduce the fork configuration. They do not change the package version or provision external services.
+
+```bash
+export BITCHORD_APP_FLAVOR=stability
+export BITCHORD_UPDATE_REPO=sivaramsajeesh/BitChord-PC
+export BITCHORD_UPDATE_CHANNEL=disabled
+export BITCHORD_CUSTOM_SERVER_ONLY=1
+export CSC_IDENTITY_AUTO_DISCOVERY=false
+```
 
 ```bash
 # Full Electron window, supervised Vite on 5173
@@ -123,67 +149,82 @@ pnpm --dir desktop exec vitest run src/updateRelease.test.ts src/exclusiveAudio.
 pnpm --dir desktop exec vitest run src/connect/discovery.test.ts
 pnpm --dir app exec vitest run src/connect src/desktopPlaybackSync.test.ts
 pnpm --dir shared exec vitest run
+pnpm --dir desktop exec vitest run src/appIdentity.test.ts src/appPaths.test.ts src/migration.test.ts src/updates.test.ts
+pnpm --dir app exec vitest run src/pages/SettingsPage.test.tsx src/pages/DownloadsPage.test.tsx src/playback/download.test.tsx
 git diff --check
 ```
 
 ### Build and package without publishing
 
+Use the environment above. Choose the packaging target for your host. On Windows, install the supported Visual Studio C++ tools and Windows SDK, then run `npx --yes node-gyp install` in Git Bash before building. Confirm `desktop/out/wasapi_exclusive.node` exists afterward.
+
 ```bash
-# Workspace build including extension. Shell environment applies to this command only.
-BITCHORD_CUSTOM_SERVER_ONLY=1 pnpm build
-# Include the renderer for desktop. Plain desktop build only bundles the host and preload.
-BITCHORD_CUSTOM_SERVER_ONLY=1 pnpm --dir desktop build:app
+pnpm --dir desktop build:app
+# Optional launch in a disposable desktop profile
 pnpm --dir desktop exec electron .
-# Unpacked Linux app for inspection
-pnpm --dir desktop exec electron-builder --linux --dir --publish never
-# Choose only the target matching the native build host
-CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir desktop exec electron-builder --linux --publish never
-CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir desktop exec electron-builder --mac --publish never
+# Choose one native target
+pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --linux --publish never
+pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --mac --publish never
+pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --win --publish never
 ```
 
-Windows x64, Git Bash, with supported Visual Studio C++ build tools, Windows SDK and Node tooling installed
-
-```bash
-npx --yes node-gyp install
-BITCHORD_CUSTOM_SERVER_ONLY=1 pnpm --dir desktop build:app
-test -s desktop/out/wasapi_exclusive.node
-CSC_IDENTITY_AUTO_DISCOVERY=false pnpm --dir desktop exec electron-builder --win --publish never
-```
-
-Equivalent PowerShell environment assignment is `$env:BITCHORD_CUSTOM_SERVER_ONLY = '1'`. On a matching OS the single command `BITCHORD_CUSTOM_SERVER_ONLY=1 pnpm --dir desktop dist` builds and packages with publication disabled. Use the explicit Windows steps to assert native output. In a disposable build checkout the workflow sets the desktop manifest version with npm pkg set before packaging. The committed desktop/package.json still reads 1.12.0. A plain local package will not automatically have the published prerelease version.
-
-Build outputs include app/dist, desktop/out, desktop/renderer and desktop/release. The original Linux local run used the already installed Electron distribution via `pnpm --dir desktop exec electron-builder --linux --dir --publish never -c.electronDist=node_modules/electron/dist`. Invoking the builder directly first selected missing npm. Running through pnpm with package database access fixed collection. A development sandbox may also block Electron and multicast. Use an appropriate desktop or CI runner without disabling Electron's sandbox.
-
-### Optional isolated Linux startup check
-
-```bash
-profile=$(mktemp -d)
-HOME="$profile" XDG_CONFIG_HOME="$profile/config" XDG_CACHE_HOME="$profile/cache" \
-  timeout 9s desktop/release/linux-unpacked/bitchord \
-  --ozone-platform=headless --disable-gpu --enable-logging=stderr
-```
-
-A timeout status of 124 only means the time limit was reached. Inspect application errors and generated settings separately. The earlier test logged a portal-registration warning, reached renderer startup and persisted settings. It did not check visible rendering, playback, GPU acceleration or clean user-initiated shutdown.
+Outputs include `desktop/out`, `desktop/renderer` and `desktop/release`. For an unpacked Linux build use `--linux dir`. The local build used `--config.electronDist=node_modules/electron/dist` with the installed Electron runtime. A restricted package cache blocked module collection on the first attempt. Access to the local cache resolved it. The resulting executable is `linux-unpacked/bitchord-stability`. The local archive is separate from the released Actions packages. CI set the embedded version with `npm pkg set version` in its disposable desktop checkout. Do not edit the tracked manifest just to run tests.
 
 ## 6. Test evidence and unresolved risks
 
-- **At handoff** pnpm typecheck passed for all four workspaces. Fresh Vitest runs on the current checkout produced 493 app passes, 4 shared passes and 78 desktop passes with one skipped multicast test. Total 575 passed, 1 skipped. The focused updater suite separately passed 10 tests included in that count.
-- **After Option A update-channel isolation (local, uncommitted until this commit)** build-time `__UPDATE_REPO__` and `__UPDATE_CHANNEL__` are injected via `desktop/scripts/build.mjs` from `BITCHORD_UPDATE_REPO` and `BITCHORD_UPDATE_CHANNEL` (`undefined` defaults to `TeamBitChord/BitChord-PC` and `'stable'`; explicit empty, whitespace-only, or invalid values fail safe to `'disabled'` with `apiUrl: null`). `.github/workflows/stability.yml` sets `BITCHORD_UPDATE_REPO: sivaramsajeesh/BitChord-PC` and `BITCHORD_UPDATE_CHANNEL: disabled` on the `Build desktop` step (triggers, `VERSION`, permissions and publish job unchanged). When disabled, `serveUpdates()` skips `clearUpdatesDir()`, polling timers and `net.fetch`; `bitchord-update:open-release` opens `https://github.com/sivaramsajeesh/BitChord-PC/releases`; `readRelease(..., 'disabled')` returns `null`; and `tagNamesVersion()` matches prerelease suffixes so `v1.12` no longer matches `1.12.0-stability.1` (while `v1.12` still matches `1.12.0`). `versionNotes()` scopes requests and cache key to `${config.repo}@${version}`. Upstream defaults (`UPDATE_REPO`, `LATEST_RELEASE_API`, `RELEASES_PAGE`, `isNewer`, `pickAsset`) remain unchanged and covered by a mocked `stable`-channel test.
-  - **Automated/offline verification (Node v24.24.0, pnpm 11.25.0):** `pnpm typecheck` exited 0 across `shared`, `app`, `desktop` and `extension`; Vitest passed **99/99 files, 585/585 tests, 0 failed, 0 skipped** (`desktop` 16/16 files, 88/88 tests including isolated `mkdtempSync` `updates.test.ts` cleaned up in `afterEach`; `shared` 1/1, 4/4; `app` 82/82, 493/493); Node 24 `--experimental-strip-types` checks passed; default and `BITCHORD_UPDATE_REPO=""` esbuild checks passed (`desktop/out` cleaned); `git diff --check` clean.
-  - **Still separate from native OS testing:** no Electron launch, installer rebuild/download/install, GUI/tray, WASAPI, macOS/Windows validation or phone test was run for this change. The already-published `v1.12.0-stability.1` prerelease remains immutable and predates this fix.
-  - **Out-of-scope follow-ups noted:** `app/src/pages/SettingsPage.tsx` colophon links, `app/src/shell/VersionNotesDialog.tsx` fallback banner, `startDownload()` skipping `size`/`sha256` verification when GitHub omits those fields, and optional opt-in prerelease feed if desired later.
-- **With network support** the complete desktop suite previously passed 79 tests. The [Linux Actions job](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52372678704/job/161992823332) passed all 576 tests across 98 files. Extension has no standalone test script. An earlier workspace build and desktop build succeeded. No full build was repeated solely for this documentation pass.
-- **Separate BitChord Stability identity, storage isolation, and opt-in copy-only migration (committed on top of `e17804e`):**
-  - *Identity & packaging:* `desktop/src/appIdentity.ts` resolves `'upstream'` (default when `BITCHORD_APP_FLAVOR` is unset) vs `'stability'` (`appId: io.github.sivaramsajeesh.bitchord-stability`, `productName: BitChord Stability`, `executableName: bitchord-stability`, `artifactPrefix: BitChord-Stability`, `userDataName: BitChord Stability`, `appRootFolder: BitChord-Stability`, `--dev` suffixes). `desktop/scripts/build.mjs` validates and injects `__APP_FLAVOR__` (declared in `desktop/src/env.d.ts`). `desktop/src/appPaths.ts` *(flagged shared config boundary for Codex integration)* exports `musicDir()`/`appRootFor()` and resolves `appRoot()` via `currentAppIdentity(DEV)`. `desktop/src/main.ts` calls `app.setName()` and `app.setPath('userData', ...)` **strictly on fork builds** before `app.requestSingleInstanceLock()`. `desktop/src/windows.ts` and `desktop/src/tray.ts` read window/balloon titles from `currentAppIdentity()`. `desktop/electron-builder.stability.yml` (`extends: ./electron-builder.yml`) and no-op `desktop/build/installer.stability.nsh` isolate installer identity and avoid the legacy Compose MSI uninstall hook; `.github/workflows/stability.yml` passes `BITCHORD_APP_FLAVOR: stability`, `--config electron-builder.stability.yml`, `BitChord-Stability-${VERSION}-*` verification globs, and updated release notes text (triggers, `VERSION`, permissions unchanged). Upstream `desktop/electron-builder.yml`, `desktop/build/installer.nsh`, default flavor, Option A (`e17804e`), and Connect discovery (`_bitchord._tcp`) are unchanged.
-  - *Opt-in copy-only migration:* `desktop/src/migration.ts` (zero Electron imports), `bitchord-migration:preview`/`:copy` IPC in `desktop/src/main.ts` (gated by `fromPage(event)` and fork-only no-op on upstream), `desktop/src/preload.ts`, `app/src/desktop.ts`, and `<MigrationCard />` in `app/src/pages/SettingsPage.tsx` (hidden on upstream or when no upstream data exists). Allowlist only: `settings.json` (newest parseable non-array object), sanitized non-secret `bitchord-desktop.json` (`settings.{closeToTray,bitPerfectAudio,bitPerfectDeviceId,bitPerfectAutoExternalOnly}` and `trayHintShown`), and optional `models/`. Exclusive writes (`wx`/`COPYFILE_EXCL`), symlink skipping, never deletes/moves/overwrites, per-file partial-failure reporting. Hard-excluded: cookies/session/localStorage, `bitchord-extension.json`, `bitchord-addons.json`, `bitchord-connect.json`, `bitchord-scrobbling.json`, `playback.json`, `updates/`, and upstream `songs/`/`thumbnails/`/`lyrics/`.
-  - **Automated/offline verification (Node v24.24.0, pnpm 11.25.0):** `pnpm typecheck` exited 0 across 4 workspaces; Vitest passed **102/102 files, 607/607 tests, 0 failed, 0 skipped** (`desktop` 19/19, 110/110 including `appIdentity`, `appPaths`, `migration`, `updateRelease`, `updates`, `connect/discovery`; `shared` 1/1, 4/4; `app` 82/82, 493/493); fork `desktop build:app` and default upstream build both succeeded (`desktop/out`, `desktop/renderer`, `app/dist` cleaned); `app-builder-lib` merged `electron-builder.stability.yml` matches all 5 `stability.yml` asset globs; `git diff --check` clean.
-  - **Untested native behavior:** Windows NSIS install/uninstall side-by-side with upstream, `installer.stability.nsh` execution, AppUserModelId/registry/DPAPI/WASAPI; macOS DMG/Keychain/`CFBundleIdentifier`/Gatekeeper/native launch; Linux DEB/AppImage/`libsecret`/desktop-entry/side-by-side launch; live Electron launch showing `<MigrationCard />`; physical phone Connect testing. Already-published `v1.12.0-stability.1` stays immutable and reflects its original pre-`e17804e` build.
-  - **Minor non-blocking follow-ups:** add a dedicated `<MigrationCard />` UI test in `SettingsPage.test.tsx`, update stale `Music/BitChord/config` comments in `desktop/src/appPaths.ts`, refine `previewMigration()` empty-`models/` directory check if desired, and bump `VERSION` before any future release.
-- **Identity and storage collision audit complete (superseded by implementation above):** `appId`, `productName`, `executableName`, `artifactName`, `installer.nsh` legacy MSI hook, `requestSingleInstanceLock()`, `<userData>` files/session, and `<music>/BitChord` were all isolated on fork builds. Download management and library reliability (Task 3) remain assigned separately to Codex.
-- **Missing services** the prerelease has no default Listen Together server. Last.fm and authenticated BitChord add-ons are unavailable. Configuration variable names are documented in desktop/README.md and desktop/scripts/build.mjs. Do not assume the upstream secrets are available to a fork or put real values in source.
-- **Unverified** physical phone pairing and timeline, live account and third-party integrations, Windows playback and real DACs, OS-specific tray behavior, native Mac launch, real upgrade/install/uninstall paths, long sessions and large-library performance. No claim that linked upstream issues are closed.
+### Final integrated results at 49e1a6b
+
+| Check | Local and GitHub Actions evidence |
+|---|---|
+| TypeScript | `pnpm typecheck` passed for shared, desktop, app and extension. |
+| Application | 515 passed in 82 files |
+| Desktop | 122 passed in 19 files, including multicast discovery with socket access |
+| Shared | 4 passed in 1 file |
+| **Total** | **641 passed in 102 files, 0 failed, 0 skipped**. The extension is typechecked. It has no separate Vitest suite in this count. |
+| Build | Fork renderer, Electron main and preload built locally. Unpacked Linux packaging and archive verification passed. The Windows CI job checked the native module. See section 7 for the five release packages. |
+
+The documentation refresh reran the 22 desktop identity, path and migration tests and the four Settings and Downloads page tests. These **26 passes are a subset** of the release suite. The page tests do not cover every migration control. No application or workflow code changed in the refresh.
+
+### Reproduction evidence
+
+- The updater-only checkpoint passed 585 tests. Identity and migration brought that independent checkout to 607. The separate Codex and updater integration passed 619 before adding identity and migration. Use 641 for the final combined source. Do not add these overlapping runs.
+- Seven initial Connect regressions, two desktop history/resume regressions and seven initial scanner regressions failed against their respective baselines before fixes. Additional coverage checks stale send failures, rejected transfers, disconnect recovery, empty queues, oversized tags and refresh retries. Inspect `session.playbackStop.test.ts`, `desktopPlaybackSync.test.ts`, `download.test.tsx` and `downloads.test.ts`.
+- On Linux, a temporary synthetic fixture produced 3,000 unique paths from 3,000 small mock MP3 files. The initial scan took 252 ms and the final run 241 ms. Both sampled about 8 MiB additional peak RSS and eight extra descriptors via `/proc/self/fd`. These are single runs with tiny files. They do not establish performance on a real collection. The temporary benchmark is separate from the committed 120-file test.
+- The local happy-dom run logged rejected YouTube preflight requests (403 and 405) despite passing assertions. Live streaming and authentication remain unverified. Listen Together needs a custom endpoint. Last.fm and add-ons requiring BitChord authentication were unavailable in these builds.
+- No native three-OS acceptance pass, real profile migration, two-app coexistence test, physical phone synchronization, Windows WASAPI hardware run or long-duration playback certification has been completed. An earlier headless Linux smoke test used an older unpacked build. It does not validate these installers.
 
 ## 7. Published assets and recovery history
+
+### Current prerelease
+
+[Release 501997650](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) was published on 29 December 2026 at 07:07:56 UTC. It is marked as a prerelease. The GitHub tag omits the CI suffix. The original files retain it. The [published manifest](https://github.com/sivaramsajeesh/BitChord-PC/releases/download/v1.12.0-stability.2/SHA256SUMS) contains exactly these five lines.
+
+```text
+bd28b6454297ed8b4a1322a2703feb6b225fb09cac60bc6da05d5703bbc9c225  BitChord-Stability-1.12.0-stability.2-ci.49e1a6b-linux-amd64.deb
+4b633529ed005d69b451721bd7c032f44bce2059bc16741d62306f0a3c124da2  BitChord-Stability-1.12.0-stability.2-ci.49e1a6b-linux-x86_64.AppImage
+26848018cc16a865bb2877b63427b35cecc536c5e66e83badc6db97de0fa858a  BitChord-Stability-1.12.0-stability.2-ci.49e1a6b-mac-arm64.dmg
+9b84cf9efb0ced72e3db555935ac45c6645697e3849ca1b8036f546018506dba  BitChord-Stability-1.12.0-stability.2-ci.49e1a6b-mac-x64.dmg
+f201afa0a54e67ca9f98952c950c5a859652322592264f48ef64f2a851ebf6ba  BitChord-Stability-1.12.0-stability.2-ci.49e1a6b-win-x64.exe
+```
+
+Use the manifest from the same release as the selected installer. In a clean Linux download directory run `sha256sum -c SHA256SUMS --ignore-missing` and check that the intended filename reports OK. On macOS compare `shasum -a 256 FILE` with its line. In Windows PowerShell compare `Get-FileHash -Algorithm SHA256 -LiteralPath "FILE"` with the same filename. Checksums establish byte integrity. They do not establish platform trust.
+
+| Output | Workflow evidence | Remaining limitation |
+|---|---|---|
+| Windows x64 NSIS EXE | [Windows job](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52468687372/job/162314841802), artifact `18122214090` | Unsigned. Native installation and WASAPI output untested. |
+| Linux amd64 DEB and x86_64 AppImage | [Linux job](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52468687372/job/162314841526), artifact `18123011258` | Unsigned. Desktop sessions and package installation untested. |
+| macOS Apple silicon and Intel DMGs | [Cross-build](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52469317515), artifact `18122888196` | Built on Linux, ad-hoc signed and not notarized. Native Mac launch, Keychain and Gatekeeper untested. |
+
+### How the second release was built
+
+1. The regular [stability push](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52468493926) skipped publication. The normal workflow couples packaging to a release marker, so the separate `stability-build-49e1a6b` branch carried build-only jobs with the checkout pinned to the published source. The branch contains workflow changes, not the source tag.
+2. The [initial attempt](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52468544246) failed on Linux and Windows because setup-node tried to cache pnpm before installation. [Build workflow 650054a](https://github.com/sivaramsajeesh/BitChord-PC/blob/650054a0ea5adaf013bce671b992bec9b42177a4/.github/workflows/stability.yml) set `package-manager-cache: false`. The [next run](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52468687372) produced Windows and Linux artifacts. The native macOS job remained queued when the fallback was selected.
+3. [Mac workflow cd29fcc](https://github.com/sivaramsajeesh/BitChord-PC/blob/cd29fcc3f090345989fc3aa05da212777657e42d/.github/workflows/stability.yml) used Electron Builder on Ubuntu, rcodesign and the DMG builder. It checked architectures, the executable and app.asar, main executable signature page hashes, and both disk images with 7-Zip. These are the Mac packages that shipped.
+4. After explicit approval, the [publication job](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52469877978) verified the three archive SHA-256 values and the five expected, nonempty files. It generated SHA256SUMS, staged a draft, compared all six uploaded digests with local values and published with prerelease enabled and latest disabled. A separate public API check matched the downloaded checksum manifest to all five assets and verified both release tags. The previous release ID, metadata, asset IDs, sizes and digests remained unchanged.
+
+**Future CI warning.** On `stability`, `.github/workflows/stability.yml` still sets VERSION to `1.12.0-stability.1` and lacks the cache correction. It listens for pushes changing that workflow path and gates packaging on the head commit message containing `[stability-release]`. The publish job follows successful packaging. The build branch ends in a one-time publisher with pinned IDs. Do not replay it. Future work should separate build and publication, correct setup order and select a fresh version only after authorization. Documentation-only pushes do not trigger these jobs.
+
+### First prerelease history
 
 [Public download page and SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1). The release API showed all six uploads. Verify individual downloads with the matching line in SHA256SUMS. On Linux use `sha256sum -c SHA256SUMS --ignore-missing` in a directory containing the manifest and the desired files. On macOS use `shasum -a 256 FILE` and on Windows use `Get-FileHash FILE -Algorithm SHA256`. Compare the exact filename and digest.
 
@@ -200,21 +241,10 @@ A timeout status of 124 only means the time limit was reached. Inspect applicati
 3. A malformed generated YAML fallback in fce4218 failed validation. fe3bb35 corrected it. The first cross-build then failed the signing tool's certificate-oriented verification with a missing CMS value. An ad-hoc build has no certificate chain. The next workflow checked the Mach-O ad-hoc flags and main executable SHA-256 page hashes directly. This does not establish Apple trust or validate every nested component.
 4. [Run 6](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52376854757) at b3c576c checked out 81a0cd7. Electron Builder made macOS app directories on Linux. rcodesign 0.29.0 signed the bundles with the project entitlements. The Go DMG library github.com/leaanthony/dmg created the disk images. The job checked architecture, executable, app.asar, page hashes, and 7z integrity and contents. The package job passed. The publish job received HTTP 403 creating a release targeting an earlier SHA. The exact permission cause was not established.
 5. [Run 7](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52378229745) at 2833aa9 downloaded the preserved artifacts, verified the only changed file was the workflow and created the draft against its current SHA. It validated the five files, generated SHA256SUMS, compared all six digests against GitHub and published with prerelease true and make_latest false. No binary rebuild occurred between runs 6 and 7.
-6. 85351ad restored the general three-platform workflow and updated action versions with CI skipped. The historical tag's workflow is a one-time publishing retry referencing old artifacts. The current branch workflow is the reusable version. The Linux macOS fallback is historical and is not present at HEAD.
-
-Inspect historical files without switching branches
-
-```bash
-git show 81a0cd7:.github/workflows/stability.yml
-git show b3c576c:.github/workflows/stability.yml
-git show 2833aa9:.github/workflows/stability.yml
-git show HEAD:.github/workflows/stability.yml
-```
-
-**Future publication is deliberate.** Current stability.yml responds only to pushes on stability changing that workflow path. The package job checks the fork name and the literal marker `[stability-release]` in the head commit message. There is no manual dispatch trigger on this workflow. Bump VERSION first, update notes, explicitly authorize a new release, and use a fresh version. The marker can publish automatically. Ordinary application commits alone do not run this workflow. Default checks.yml covers main pushes and pull requests. No successful end-to-end run of the final restored workflow has been observed. Do not republish the existing release as a test.
+6. Commit `85351ad` restored the general three-platform workflow. The later fork-specific changes shipped in the second prerelease. Historical workflow files are useful for diagnosis only.
 
 ## 8. Resumption record
 
-No live agent session was transferred. No keys are needed to inspect this public code. The prior environment used a GitHub connection for file operations and a signed-in browser for fork creation and Actions enablement. A future agent must check its own access before remote changes. Avoid requesting credentials in chat.
+Start with [the migration UI test plan](todo.md#1-validate-migration-and-installation). Use a temporary profile and mock the migration API. Capture the exact failure before changing production behavior. No release or signing operation is needed for this task.
 
-Option A update-channel isolation (`e17804e`) and separate `BitChord Stability` identity/storage isolation with opt-in copy-only migration are implemented and committed locally with passing offline verification (not yet pushed or rebuilt into a published prerelease). Next priorities are native three-OS installer/side-by-side validation (including `<MigrationCard />` in a real Electron window), bumping `VERSION` before any future release, and Codex's separate download-management / library-reliability work. Preserve the existing `v1.12.0-stability.1` prerelease and user libraries.
+The handover is repository-based. Neither a running agent session nor credentials were transferred. Both tools worked in separate checkouts. Fetch the current branch and compare source trees before integrating any outstanding local work. The earlier patches and source archives predate the public commit IDs.
