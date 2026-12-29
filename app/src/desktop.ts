@@ -187,6 +187,7 @@ export interface ListedDownloadFile {
 
 interface DesktopApi {
   platform: string;
+  musicFolder?: string;
   deviceHeading?: () => Promise<string | null>;
   settings: {
     get(): Promise<DesktopSettings>;

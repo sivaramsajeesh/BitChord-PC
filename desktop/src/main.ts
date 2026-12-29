@@ -336,6 +336,7 @@ function createMainWindow(): void {
     icon: join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
+      additionalArguments: [`--bitchord-music-folder=${IDENTITY.appRootFolder}`],
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

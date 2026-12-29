@@ -24,6 +24,7 @@ import {
  */
 contextBridge.exposeInMainWorld('bitchordDesktop', {
   platform: process.platform,
+  musicFolder: process.argv.find((arg) => arg.startsWith('--bitchord-music-folder='))?.slice('--bitchord-music-folder='.length),
   deviceHeading: () => ipcRenderer.invoke('bitchord-desktop:device-heading'),
   settings: {
     get: () => ipcRenderer.invoke('bitchord-desktop:settings'),
