@@ -1,117 +1,98 @@
-name: Stability macOS installer build
+name: Publish verified Stability 2 installers
 on:
   push:
     branches: [stability-build-49e1a6b]
+    paths: ['.github/workflows/stability.yml']
 permissions:
-  contents: read
-env:
-  VERSION: 1.12.0-stability.2-ci.49e1a6b
+  contents: write
+  actions: read
 jobs:
-  package:
+  publish:
+    if: github.repository == 'sivaramsajeesh/BitChord-PC' && github.event.head_commit.message == 'Publish verified stability.2 prerelease from 49e1a6b'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: 49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44
-          persist-credentials: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          package-manager-cache: false
-      - run: npm install -g pnpm@11.25.0
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @bitchord/extension postinstall
-      - name: Build desktop
-        working-directory: desktop
+      - name: Check archives, stage draft, compare all six digests and publish
         env:
-          BITCHORD_CUSTOM_SERVER_ONLY: '1'
-          BITCHORD_APP_FLAVOR: stability
-          BITCHORD_UPDATE_REPO: sivaramsajeesh/BitChord-PC
-          BITCHORD_UPDATE_CHANNEL: disabled
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v1.12.0-stability.2
+          SOURCE: 49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44
+        shell: bash
         run: |
           set -euo pipefail
-          npm pkg set version="$VERSION"
-          pnpm run build:app
-          pnpm exec electron-builder --config electron-builder.stability.yml --mac dir --arm64 --x64 --publish never -c.mac.identity=null
-          mkdir -p "$RUNNER_TEMP/diskimage"
-          cd "$RUNNER_TEMP/diskimage"
-          curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o signing.tar.gz
-          echo 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  signing.tar.gz' | sha256sum -c -
-          tar -xzf signing.tar.gz --strip-components=1 apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign
-          go mod init local/build
-          go get github.com/leaanthony/dmg/dmg@v0.0.0-20260731075144-3d3581c3dfa3
-          cat > main.go <<'GO'
-          package main
-          import ("github.com/leaanthony/dmg/dmg"; "os")
-          func main() {
-            err := dmg.Build(dmg.Options{
-              VolumeName: "BitChord Stability",
-              OutputPath: os.Args[2],
-              Files: map[string]string{"BitChord Stability.app": os.Args[1]},
-              AddApplicationsSymlink: true,
-              Window: dmg.WindowConfig{X:200, Y:200, Width:540, Height:380},
-              Icon: dmg.IconConfig{Size:96, TextSize:12, GridSpace:100},
-              IconPositions: map[string]dmg.IconPosition{"BitChord Stability.app":{X:150,Y:180},"Applications":{X:390,Y:180}},
-            })
-            if err != nil { panic(err) }
+          test "$(gh api "repos/$GH_REPO/releases/tags/v1.12.0-stability.1" --jq .id)" = 501427164
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/stability" --jq .object.sha)" = "$SOURCE"
+          gh api "repos/$GH_REPO/releases?per_page=100" | jq -e --arg tag "$TAG" 'all(.[]; .tag_name != $tag)'
+          gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" | jq -e --arg ref "refs/tags/$TAG" 'all(.[]; .ref != $ref)'
+          mkdir installers
+          fetch_artifact() {
+            local id="$1" digest="$2"
+            curl --fail --silent --show-error --location --retry 3 -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GH_REPO/actions/artifacts/$id/zip" -o "$id.zip"
+            echo "$digest  $id.zip" | sha256sum -c -
+            unzip -q -n "$id.zip" -d installers
           }
-          GO
-          go build -o make-dmg .
-          root="$GITHUB_WORKSPACE/desktop"
-          for arch in arm64 x64; do
-            folder=mac-arm64
-            cpu=arm64
-            if [[ "$arch" == x64 ]]; then folder=mac; cpu=x86_64; fi
-            app="$root/release/$folder/BitChord Stability.app"
-            exe="$app/Contents/MacOS/BitChord Stability"
-            file "$exe" | grep "$cpu"
-            test -s "$app/Contents/Resources/app.asar"
-            ./rcodesign sign -e "$root/build/entitlements.mac.plist" "$app"
-            # Verify the ad-hoc CodeDirectory and each signed page. No CMS certificate is present.
-            python3 - "$exe" <<'PY'
-          import hashlib, struct, sys
-          data = open(sys.argv[1], "rb").read()
-          assert data[:4] == bytes.fromhex("cffaedfe")
-          pos = 32
-          for _ in range(struct.unpack_from("<I", data, 16)[0]):
-              cmd, size = struct.unpack_from("<II", data, pos)
-              if cmd == 0x1d:
-                  offset, length = struct.unpack_from("<II", data, pos + 8)
-                  break
-              pos += size
-          else:
-              raise ValueError("missing code signature")
-          sig = data[offset:offset+length]
-          magic, size, count = struct.unpack_from(">3I", sig)
-          assert magic == 0xfade0cc0 and size <= length
-          slots = dict(struct.iter_unpack(">II", sig[12:12+8*count]))
-          cd = sig[slots[0]:]
-          magic, size, version, flags, hashes, ident, special, pages, limit = struct.unpack_from(">9I", cd)
-          assert magic == 0xfade0c02 and flags & 2 and limit == offset
-          width, algo, _, shift = cd[36:40]
-          assert algo == 2 and width == 32 and 0 < shift <= 16
-          block = 1 << shift
-          assert pages == (limit + block - 1) // block
-          for i in range(pages):
-              actual = hashlib.sha256(data[i*block:min(limit,(i+1)*block)]).digest()
-              assert actual == cd[hashes+i*width:hashes+(i+1)*width]
-          print("Verified ad-hoc signature page hashes", pages)
-          PY
-            image="$root/release/BitChord-Stability-$VERSION-mac-$arch.dmg"
-            ./make-dmg "$app" "$image"
-            7z t "$image" > "$arch-test.log" || { tail -40 "$arch-test.log"; exit 1; }
-            7z l "$image" > "$arch-list.log"
-            grep 'BitChord Stability.app/Contents/MacOS/BitChord Stability$' "$arch-list.log"
-            grep 'BitChord Stability.app/Contents/Resources/app.asar$' "$arch-list.log"
+          fetch_artifact 18122214090 867b0f13134c9136dc07a1f287d6e8e02c7f9887a45f774ad76fee07cda182b3
+          fetch_artifact 18123011258 d4b37ce9cc479811b73938a342106a31c2300a4e162ad0058477eceefec2fc54
+          fetch_artifact 18122888196 b0be2135936b3d9aecc0eae648165cf831e4577b9410d98bd925f156ded61b97
+          cd installers
+          ls -lh
+          test "$(find . -mindepth 1 | wc -l)" = 5
+          for suffix in win-x64.exe linux-amd64.deb linux-x86_64.AppImage mac-arm64.dmg mac-x64.dmg; do
+            file="BitChord-Stability-1.12.0-stability.2-ci.49e1a6b-$suffix"
+            test -f "$file" && test ! -L "$file" && test -s "$file" || exit 1
           done
-      - uses: actions/upload-artifact@v6
-        with:
-          name: installer-mac
-          if-no-files-found: error
-          compression-level: 0
-          path: desktop/release/*.dmg
+          sha256sum -- BitChord-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+          cat > ../notes.md <<'NOTES'
+          This unofficial BitChord PC prerelease separates the Stability fork from upstream BitChord and improves playback handoffs, downloads and library refreshes.
+
+          **Build** `1.12.0-stability.2-ci.49e1a6b` from [49e1a6b](https://github.com/sivaramsajeesh/BitChord-PC/commit/49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44). The five installers retain their original Actions filenames and embedded version.
+
+          ## Before you upgrade
+
+          - Back up your music and settings first. The previous prerelease shared upstream storage. This build uses **BitChord Stability** for its desktop profile and **Music/BitChord-Stability** for its library. An empty library on first launch can mean your files are still in the old folder.
+          - Open **Settings → Import from Upstream BitChord** when existing data is detected. Review the preview, choose settings, supported tray and audio preferences or downloaded audio models, then select **Copy Selected**. Existing destination files are skipped. Originals stay in place.
+          - The importer leaves songs, lyrics, thumbnails, cookies, account sessions, device pairing keys, playback state and update caches behind. Sign in and pair your phone again as needed. To reuse local media, copy the desired files into the corresponding fork folders and refresh Downloads.
+          - Automatic upstream update offers are disabled. Check [fork releases](https://github.com/sivaramsajeesh/BitChord-PC/releases) manually. The [previous prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) remains available.
+
+          ## Changes since stability.1
+
+          - **Desktop identity** — Separate app and installer names, profile and library paths, and single-instance lock. The Windows installer omits the legacy upstream uninstall hook. Download and deletion messages show the active folder.
+          - **BitChord Connect** — Failed playback-state and queue updates retry per device. Duplicate Play commands during buffering no longer pause playback. Track handoffs handle delayed queues, rejected transfers and disconnects, and preserve desktop resume data during phone playback.
+          - **Playback recovery** — A history refresh while buffering no longer replaces the current track. Queue metadata changes and removal of the final song propagate to connected devices.
+          - **Downloads** — Concurrent saves reserve distinct filenames. Failed deletions stay in the index, delayed checks protect replacement downloads, and shared lyrics and artwork survive until the last matching audio format is removed.
+          - **Library scanning** — Overlapping refreshes share work, with up to eight concurrent tag readers per batch. The scanner retries a changing library once and preserves the saved index if a reliable listing is unavailable. Malformed tags and duplicate disk entries are handled more carefully.
+
+          ## Choose a download
+
+          | Platform | File ending |
+          | --- | --- |
+          | Windows x64 | `win-x64.exe` |
+          | Linux x64 portable | `linux-x86_64.AppImage` |
+          | Debian or Ubuntu x64 | `linux-amd64.deb` |
+          | macOS Apple silicon | `mac-arm64.dmg` |
+          | macOS Intel | `mac-x64.dmg` |
+
+          ## Verify your installer
+
+          Download **SHA256SUMS** alongside your installer. Compare the full SHA-256 value with the line for the exact filename. Replace FILE with your downloaded filename.
+
+          - Windows PowerShell — `Get-FileHash -Algorithm SHA256 -LiteralPath "FILE"`
+          - Linux — `sha256sum "FILE"`
+          - macOS — `shasum -a 256 "FILE"`
+
+          ## Validation and limitations
+
+          [Windows and Linux build](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52468687372) · [macOS packaging](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52469317515). Typechecking and all 641 automated tests passed on Linux.
+
+          Windows and Linux packages are unsigned. Both macOS disk images were cross-packaged on Linux, ad-hoc signed and checked for architecture, signature page hashes and disk image integrity. They are not notarized. Native installation, side-by-side operation, migration on real profiles and physical phone synchronization still need testing. Listen Together requires a custom server. Last.fm scrobbling and add-ons requiring BitChord authentication are unavailable in these builds.
+          NOTES
+          gh release create "$TAG" --draft --prerelease --target "$SOURCE" --title "BitChord PC 1.12.0-stability.2" --notes-file ../notes.md ./BitChord-* ./SHA256SUMS
+          api=$(gh release view "$TAG" --json apiUrl --jq .apiUrl)
+          gh api "$api" | jq -e --arg tag "$TAG" --arg source "$SOURCE" '.draft and .prerelease and .tag_name == $tag and .target_commitish == $source and .id != 501427164'
+          gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
+          sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
+          diff -u ../local ../remote
+          gh api --method PATCH "$api" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
