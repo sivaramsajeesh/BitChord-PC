@@ -71,7 +71,8 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
   const [selected, setSelected] = useState<ReadonlySet<MigrationItemId>>(() => new Set());
   const [copying, setCopying] = useState(false);
   const copyInFlight = useRef(false);
-  const [result, setResult] = useState<MigrationResult | null>(null);
+  const [report, setReport] = useState<{ result: MigrationResult; labels: Map<MigrationItemId, string> } | null>(null);
+  const result = report?.result;
   const [error, setError] = useState<string | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -122,7 +123,8 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
       const ids = preview.items.filter((item) => selected.has(item.id)).map((item) => item.id);
       const outcome = await api.copy(ids);
       setPreview(null);
-      setResult(outcome);
+      // The refreshed preview may no longer include the copied items.
+      setReport({ result: outcome, labels: new Map(preview.items.map((item) => [item.id, item.label])) });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Migration failed');
     } finally {
@@ -137,6 +139,9 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
       <p className="mt-1 type-footnote text-secondary">
         BitChord Stability copies only missing files. Your original files stay in place.
       </p>
+      {result && !preview && !previewError && (
+        <p role="status" className="mt-3 type-footnote text-secondary">Refreshing import preview…</p>
+      )}
       {previewError && (
         <div role="alert" className="mt-3 type-footnote text-destructive">
           Couldn’t load the import preview. {previewError}{' '}
@@ -204,7 +209,8 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
           <ul className="mt-1.5 flex flex-col gap-1">
             {result.items.map((item) => (
               <li key={item.id} className="type-caption-1 text-primary">
-                <span className="font-medium">{item.id}</span>: {item.status}
+                <span className="font-medium">{report.labels.get(item.id) ?? item.id}</span>:{' '}
+                {item.status === 'skipped-existing' ? 'skipped (already exists)' : item.status}
                 {item.copiedFiles + item.skippedFiles + item.failedFiles > 0 &&
                   ` (${item.copiedFiles} copied, ${item.skippedFiles} skipped, ${item.failedFiles} failed)`}
                 {item.errors.length > 0 && (

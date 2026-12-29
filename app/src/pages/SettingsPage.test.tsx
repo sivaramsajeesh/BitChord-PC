@@ -113,12 +113,14 @@ describe('SettingsPage upstream import', () => {
   const button = (text = 'Copy Selected') =>
     Array.from(host.querySelectorAll('button')).find((node) => node.textContent === text)!;
 
+  const labels = { settings: 'App settings', 'desktop-prefs': 'Tray preferences', models: 'Audio models' };
+
   function listing(existing: MigrationItemId[] = []): MigrationPreview {
     return {
       available: true,
       sourceAppRoot: '/old', sourceUserData: '/old/user', targetAppRoot: '/new', targetUserData: '/new/user',
       items: (['settings', 'desktop-prefs', 'models'] as const).map((id) => ({
-        id, label: id, kind: id === 'models' ? 'directory' : 'file',
+        id, label: labels[id], kind: id === 'models' ? 'directory' : 'file',
         sourcePath: '/old/' + id, destPath: '/new/' + id, existsInTarget: existing.includes(id),
         sizeBytes: 2048, fileCount: id === 'models' ? 3 : 1, selectedByDefault: id !== 'models',
       })),
@@ -153,23 +155,23 @@ describe('SettingsPage upstream import', () => {
 
   it('hides the importer without a bridge', async () => {
     mockDesktop.migration = undefined;
-    await act(renderSettings);
+    await act(async () => renderSettings());
     expect(host.textContent).not.toContain(heading);
     expect(preview).not.toHaveBeenCalled();
   });
 
   it('does not contact the bridge in web mode', async () => {
     vi.spyOn(config, 'desktop', 'get').mockReturnValue(false);
-    await act(renderSettings);
+    await act(async () => renderSettings());
     expect(host.textContent).not.toContain(heading);
     expect(preview).not.toHaveBeenCalled();
   });
 
   it('can retry an initial preview failure without automatically copying', async () => {
     preview.mockRejectedValueOnce(new Error('disconnected'));
-    await act(renderSettings);
+    await act(async () => renderSettings());
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('disconnected');
-    await act(() => button('Retry preview').click());
+    await act(async () => button('Retry preview').click());
     expect(boxes()).toHaveLength(3);
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(copy).not.toHaveBeenCalled();
@@ -177,40 +179,40 @@ describe('SettingsPage upstream import', () => {
 
   it('hides an unavailable preview without copying', async () => {
     preview.mockResolvedValueOnce({ ...listing(), items: [], available: false });
-    await act(renderSettings);
+    await act(async () => renderSettings());
     expect(host.textContent).not.toContain(heading);
     expect(copy).not.toHaveBeenCalled();
   });
 
   it('labels choices, skips existing files and permits missing models in an existing folder', async () => {
     preview.mockResolvedValue(listing(['desktop-prefs', 'models']));
-    await act(renderSettings);
+    await act(async () => renderSettings());
     expect(host.textContent).toContain('Pairing keys');
     expect(host.textContent).toContain('3 files · 2.0 KB');
     expect(boxes().map((box) => box.checked)).toEqual([true, false, false]);
     expect(boxes().map((box) => box.disabled)).toEqual([false, true, false]);
-    expect(boxes().map((box) => box.getAttribute('aria-label'))).toEqual(['settings', 'desktop-prefs', 'models']);
+    expect(boxes().map((box) => box.getAttribute('aria-label'))).toEqual(Object.values(labels));
     expect(host.textContent).toContain('Only missing files');
     expect(copy).not.toHaveBeenCalled();
-    await act(() => boxes()[0]!.click());
+    await act(async () => boxes()[0]!.click());
     expect(button().disabled).toBe(true);
-    await act(() => boxes()[2]!.click());
+    await act(async () => boxes()[2]!.click());
     copy.mockRejectedValueOnce(new Error('busy'));
-    await act(() => button().click());
+    await act(async () => button().click());
     expect(copy).toHaveBeenCalledWith(['models']);
   });
 
   it('issues one copy for rapid clicks and clears completed selections after refreshing', async () => {
     let resolve!: (result: MigrationResult) => void;
     copy.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
-    await act(renderSettings);
+    await act(async () => renderSettings());
     const submit = button();
-    await act(() => { submit.click(); submit.click(); });
+    await act(async () => { submit.click(); submit.click(); });
     expect(copy).toHaveBeenCalledTimes(1);
     expect(copy).toHaveBeenCalledWith(['settings']);
     expect(boxes().every((box) => box.disabled)).toBe(true);
     preview.mockResolvedValueOnce(listing(['settings', 'desktop-prefs']));
-    await act(() => resolve(outcome()));
+    await act(async () => resolve(outcome()));
     expect(preview).toHaveBeenCalledTimes(2);
     expect(host.textContent).toContain('1 copied');
     expect(boxes()[0]!.checked).toBe(false);
@@ -219,14 +221,14 @@ describe('SettingsPage upstream import', () => {
 
   it('reports partial file errors and retries only the incomplete selection', async () => {
     copy.mockResolvedValueOnce(outcome(true));
-    await act(renderSettings);
-    await act(() => boxes()[2]!.click());
+    await act(async () => renderSettings());
+    await act(async () => boxes()[2]!.click());
     preview.mockResolvedValue(listing(['settings', 'desktop-prefs', 'models']));
-    await act(() => button().click());
+    await act(async () => button().click());
     expect(host.textContent).toContain('1 partial');
     expect(host.textContent).toContain('model.bin denied');
     expect(host.textContent).toContain('1 copied, 1 skipped, 1 failed');
-    await act(() => button().click());
+    await act(async () => button().click());
     expect(copy.mock.calls).toEqual([[['settings', 'models']], [['models']]]);
   });
 
@@ -244,56 +246,72 @@ describe('SettingsPage upstream import', () => {
       copiedFiles: 0, skippedFiles: 1, failedFiles: 1, errors: ['settings unavailable'],
     };
     copy.mockResolvedValueOnce(result);
-    await act(renderSettings);
-    await act(() => boxes()[2]!.click());
-    await act(() => button().click());
+    await act(async () => renderSettings());
+    await act(async () => boxes()[2]!.click());
+    await act(async () => button().click());
     const report = host.querySelector('[role="status"]')!.textContent;
     expect(report).toContain('settings unavailable');
-    expect(report).toContain('desktop-prefs: skipped-existing');
-    expect(report).toContain('models: missing');
+    expect(report).toContain('Tray preferences: skipped (already exists)');
+    expect(report).toContain('Audio models: missing');
     expect(boxes().map((box) => box.checked)).toEqual([true, false, false]);
-    await act(() => button().click());
+    await act(async () => button().click());
     expect(copy).toHaveBeenLastCalledWith(['settings']);
   });
 
   it('keeps a copy error retryable and removes the error on success', async () => {
     copy.mockRejectedValueOnce(new Error('disk full'));
-    await act(renderSettings);
-    await act(() => button().click());
+    await act(async () => renderSettings());
+    await act(async () => button().click());
     expect(host.textContent).toContain('disk full');
     expect(button().disabled).toBe(false);
-    await act(() => button().click());
+    await act(async () => button().click());
     expect(copy).toHaveBeenCalledTimes(2);
     expect(host.textContent).not.toContain('disk full');
     expect(host.textContent).toContain('1 copied');
   });
 
+  it('shows progress while refreshing and keeps the original labels when the preview changes', async () => {
+    await act(async () => renderSettings());
+    let finish!: (value: MigrationPreview) => void;
+    preview.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    await act(async () => button().click());
+    expect(host.textContent).toContain('Refreshing import preview');
+    expect(host.textContent).toContain('App settings: copied');
+    expect(button()).toBeUndefined();
+    const next = listing();
+    next.items = next.items.filter((item) => item.id !== 'settings');
+    await act(async () => finish(next));
+    expect(host.textContent).not.toContain('Refreshing import preview');
+    expect(host.textContent).toContain('App settings: copied');
+    expect(button().disabled).toBe(true);
+  });
+
   it('keeps the result if the source disappears after copying', async () => {
-    await act(renderSettings);
+    await act(async () => renderSettings());
     preview.mockResolvedValueOnce({ ...listing(), items: [], available: false });
-    await act(() => button().click());
+    await act(async () => button().click());
     expect(host.textContent).toContain('1 copied');
     expect(boxes()).toHaveLength(0);
   });
 
   it('retries a failed refresh without repeating the successful copy', async () => {
-    await act(renderSettings);
+    await act(async () => renderSettings());
     preview.mockRejectedValueOnce(new Error('preview offline'));
-    await act(() => button().click());
+    await act(async () => button().click());
     expect(host.textContent).toContain('1 copied');
     expect(host.textContent).toContain('preview offline');
-    await act(() => button('Retry preview').click());
+    await act(async () => button('Retry preview').click());
     expect(preview).toHaveBeenCalledTimes(3);
     expect(copy).toHaveBeenCalledTimes(1);
     expect(host.textContent).not.toContain('preview offline');
   });
 
   it('preserves opt-outs across a settings search', async () => {
-    await act(renderSettings);
-    await act(() => boxes()[0]!.click());
-    await act(() => search('downloads'));
+    await act(async () => renderSettings());
+    await act(async () => boxes()[0]!.click());
+    await act(async () => search('downloads'));
     expect(host.textContent).not.toContain(heading);
-    await act(() => search(''));
+    await act(async () => search(''));
     expect(button().disabled).toBe(true);
     expect(preview).toHaveBeenCalledTimes(1);
   });
