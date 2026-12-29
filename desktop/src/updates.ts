@@ -6,7 +6,7 @@ import { chmod, copyFile, rename, rm } from 'node:fs/promises';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { openExternally } from './windows';
-import { LATEST_RELEASE_API, RELEASES_PAGE, readRelease, tagNamesVersion, UPDATE_REPO, type AvailableUpdate, type InstallKind } from './updateRelease';
+import { readRelease, resolveUpdateConfig, tagNamesVersion, type AvailableUpdate, type InstallKind, type UpdateConfig } from './updateRelease';
 
 /**
  * Software updates, as the Android app does them (AppUpdateChecker): the
@@ -47,6 +47,13 @@ const PROGRESS_INTERVAL_MS = 150;
 const installKind: InstallKind =
   process.platform === 'win32' ? 'nsis' : process.platform === 'darwin' ? 'dmg' : process.env.APPIMAGE ? 'appimage' : 'deb';
 
+const buildUpdateConfig = (): UpdateConfig =>
+  resolveUpdateConfig(
+    typeof __UPDATE_REPO__ === 'string' ? __UPDATE_REPO__ : undefined,
+    typeof __UPDATE_CHANNEL__ === 'string' ? __UPDATE_CHANNEL__ : undefined,
+  );
+
+let activeConfig: UpdateConfig = buildUpdateConfig();
 let available: AvailableUpdate | null = null;
 let download: UpdateDownload = { state: 'idle' };
 let readyFile: string | null = null;
@@ -67,16 +74,17 @@ export interface VersionNotes {
   releaseUrl: string | null;
 }
 
-let notesCache: { version: string; at: number; value: VersionNotes } | null = null;
+let notesCache: { key: string; at: number; value: VersionNotes } | null = null;
 const NOTES_TTL_MS = 10 * 60 * 1000;
 
-async function versionNotes(): Promise<VersionNotes | null> {
+async function versionNotes(config: UpdateConfig = activeConfig): Promise<VersionNotes | null> {
   const version = app.getVersion();
-  if (notesCache && notesCache.version === version && Date.now() - notesCache.at < NOTES_TTL_MS) return notesCache.value;
+  const key = `${config.repo}@${version}`;
+  if (notesCache && notesCache.key === key && Date.now() - notesCache.at < NOTES_TTL_MS) return notesCache.value;
   try {
     // The release tag is not the app version exactly (v1.11 for 1.11.0), so the
-    // releases are matched by their numbers.
-    const response = await net.fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases?per_page=30`, {
+    // releases are matched by their numbers (and prerelease suffix when present).
+    const response = await net.fetch(`https://api.github.com/repos/${config.repo}/releases?per_page=30`, {
       headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
       cache: 'no-store',
     });
@@ -94,7 +102,7 @@ async function versionNotes(): Promise<VersionNotes | null> {
       notes: typeof release.body === 'string' && release.body.trim() ? release.body : null,
       releaseUrl: typeof release.html_url === 'string' ? release.html_url : null,
     };
-    notesCache = { version, at: Date.now(), value };
+    notesCache = { key, at: Date.now(), value };
     return value;
   } catch {
     // Offline or rate-limited: the popup says there is nothing to show and offers the releases page.
@@ -108,16 +116,18 @@ function setDownload(next: UpdateDownload): void {
 }
 
 /** Asks GitHub for the latest release; a failed check changes nothing and the next one tries again. */
-export function checkForUpdate(): Promise<void> {
+export function checkForUpdate(config: UpdateConfig = activeConfig): Promise<void> {
+  if (config.channel === 'disabled' || !config.apiUrl) return Promise.resolve();
+  const apiUrl = config.apiUrl;
   checking ??= (async () => {
     try {
-      const response = await net.fetch(LATEST_RELEASE_API, {
+      const response = await net.fetch(apiUrl, {
         headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
         cache: 'no-store',
       });
       // 404: the repository has no release yet.
       if (!response.ok) return;
-      const next = readRelease(await response.json(), app.getVersion(), installKind, process.arch);
+      const next = readRelease(await response.json(), app.getVersion(), installKind, process.arch, config.channel);
       if (next?.version === available?.version && next?.asset?.url === available?.asset?.url) return;
       // A newer release than the one being downloaded, or none at all any more.
       if (download.state !== 'idle') cancelDownload();
@@ -242,20 +252,31 @@ async function install(): Promise<boolean> {
 }
 
 /** The page's door to updates (preload.ts's `bitchordDesktop.updates`), and the checks themselves. */
-export function serveUpdates(window: () => BrowserWindow | null, fromPage: FromPage): void {
+export function serveUpdates(
+  window: () => BrowserWindow | null,
+  fromPage: FromPage,
+  config: UpdateConfig = buildUpdateConfig(),
+): void {
+  activeConfig = config;
   push = (value) => {
     const contents = window()?.webContents;
     if (contents && !contents.isDestroyed()) contents.send('bitchord-update:event', value);
   };
+  if (activeConfig.channel === 'disabled') {
+    cancelDownload();
+    readyFile = null;
+    available = null;
+    download = { state: 'idle' };
+  }
 
   ipcMain.handle('bitchord-update:snapshot', (event) => (fromPage(event) ? snapshot() : null));
   ipcMain.handle('bitchord-update:check', async (event) => {
     if (!fromPage(event)) return null;
-    await checkForUpdate();
+    await checkForUpdate(activeConfig);
     return snapshot();
   });
   ipcMain.handle('bitchord-update:download', (event) => {
-    if (fromPage(event)) void startDownload();
+    if (fromPage(event) && activeConfig.channel !== 'disabled') void startDownload();
   });
   ipcMain.handle('bitchord-update:cancel', (event) => {
     if (fromPage(event)) cancelDownload();
@@ -270,15 +291,17 @@ export function serveUpdates(window: () => BrowserWindow | null, fromPage: FromP
     }
   });
   ipcMain.handle('bitchord-update:open-release', (event) => {
-    if (fromPage(event)) openExternally(available?.releaseUrl ?? RELEASES_PAGE);
+    if (fromPage(event)) openExternally(available?.releaseUrl ?? activeConfig.releasesPage);
   });
-  ipcMain.handle('bitchord-update:notes', (event) => (fromPage(event) ? versionNotes() : null));
+  ipcMain.handle('bitchord-update:notes', (event) => (fromPage(event) ? versionNotes(activeConfig) : null));
 
-  try {
-    clearUpdatesDir();
-  } catch {
-    // A file still held open; it's replaced by the next download.
+  if (activeConfig.channel !== 'disabled' && activeConfig.apiUrl) {
+    try {
+      clearUpdatesDir();
+    } catch {
+      // A file still held open; it's replaced by the next download.
+    }
+    setTimeout(() => void checkForUpdate(activeConfig), FIRST_CHECK_DELAY_MS);
+    setInterval(() => void checkForUpdate(activeConfig), CHECK_INTERVAL_MS).unref();
   }
-  setTimeout(() => void checkForUpdate(), FIRST_CHECK_DELAY_MS);
-  setInterval(() => void checkForUpdate(), CHECK_INTERVAL_MS).unref();
 }

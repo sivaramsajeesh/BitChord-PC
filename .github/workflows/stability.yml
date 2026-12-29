@@ -46,6 +46,8 @@ jobs:
         working-directory: desktop
         env:
           BITCHORD_CUSTOM_SERVER_ONLY: '1'
+          BITCHORD_UPDATE_REPO: sivaramsajeesh/BitChord-PC
+          BITCHORD_UPDATE_CHANNEL: disabled
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           npm pkg set version="$VERSION"

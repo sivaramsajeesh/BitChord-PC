@@ -13,6 +13,58 @@ export const UPDATE_REPO = 'TeamBitChord/BitChord-PC';
 export const LATEST_RELEASE_API = `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
 export const RELEASES_PAGE = `https://github.com/${UPDATE_REPO}/releases/latest`;
 
+export type UpdateChannel = 'stable' | 'disabled';
+
+export interface UpdateConfig {
+  repo: string;
+  channel: UpdateChannel;
+  /** GitHub API URL for update checks, or null when automatic updates are disabled. */
+  apiUrl: string | null;
+  /** Human-readable releases page for this build's repository. */
+  releasesPage: string;
+}
+
+const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function isValidRepo(repo: string): boolean {
+  if (!REPO_PATTERN.test(repo)) return false;
+  const [owner, name] = repo.split('/');
+  return owner !== '.' && owner !== '..' && name !== '.' && name !== '..';
+}
+
+/**
+ * Resolves the update source and channel for this build. Unset values default
+ * to official upstream stable; invalid repos or unknown non-empty channels
+ * fail safe to `'disabled'` rather than polling upstream.
+ */
+export function resolveUpdateConfig(rawRepo?: string, rawChannel?: string): UpdateConfig {
+  const repoCandidate = rawRepo === undefined ? UPDATE_REPO : rawRepo.trim();
+  if (!isValidRepo(repoCandidate)) {
+    return {
+      repo: UPDATE_REPO,
+      channel: 'disabled',
+      apiUrl: null,
+      releasesPage: `https://github.com/${UPDATE_REPO}/releases`,
+    };
+  }
+  const channel: UpdateChannel =
+    rawChannel === undefined ? 'stable' : rawChannel.trim().toLowerCase() === 'stable' ? 'stable' : 'disabled';
+  if (channel === 'disabled') {
+    return {
+      repo: repoCandidate,
+      channel: 'disabled',
+      apiUrl: null,
+      releasesPage: `https://github.com/${repoCandidate}/releases`,
+    };
+  }
+  return {
+    repo: repoCandidate,
+    channel: 'stable',
+    apiUrl: `https://api.github.com/repos/${repoCandidate}/releases/latest`,
+    releasesPage: `https://github.com/${repoCandidate}/releases/latest`,
+  };
+}
+
 /** The installer this machine takes from a release. */
 export interface UpdateAsset {
   name: string;
@@ -113,10 +165,15 @@ export function tagVersion(tag: string): number[] | null {
   return found ? found[0].split('.').map((part) => Number.parseInt(part, 10) || 0) : null;
 }
 
+function tagPrerelease(tag: string): string | null {
+  const match = tag.match(/\d+(?:\.\d+)*(?:-([0-9A-Za-z.-]+))?/);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
 /**
- * Whether [tag] names [version]: numerically equal, a missing part counting as
- * zero, so the release tagged `v1.11` is the app's `1.11.0` (its own tag drops
- * the patch) and `v1.11.1` is not.
+ * Whether [tag] names [version]: numerically equal (a missing part counting as
+ * zero) with matching prerelease suffix, so the release tagged `v1.11` is the
+ * app's `1.11.0`, `v1.11.1` is not, and `v1.12` does not match `1.12.0-stability.1`.
  */
 export function tagNamesVersion(tag: string, version: string): boolean {
   const t = tagVersion(tag);
@@ -125,14 +182,22 @@ export function tagNamesVersion(tag: string, version: string): boolean {
   for (let i = 0; i < Math.max(t.length, v.length); i++) {
     if ((t[i] ?? 0) !== (v[i] ?? 0)) return false;
   }
-  return true;
+  return tagPrerelease(tag) === tagPrerelease(version);
 }
 
 /**
  * The update [release] (GitHub's `releases/latest` answer) offers this app,
- * or null when it isn't newer than [currentVersion] or isn't a usable release.
+ * or null when updates are disabled, it isn't newer than [currentVersion], or
+ * it isn't a usable release.
  */
-export function readRelease(release: unknown, currentVersion: string, kind: InstallKind, arch: string): AvailableUpdate | null {
+export function readRelease(
+  release: unknown,
+  currentVersion: string,
+  kind: InstallKind,
+  arch: string,
+  channel: UpdateChannel = 'stable',
+): AvailableUpdate | null {
+  if (channel !== 'stable') return null;
   if (!release || typeof release !== 'object') return null;
   const r = release as Record<string, unknown>;
   if (r.draft === true || r.prerelease === true) return null;

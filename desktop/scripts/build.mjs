@@ -27,6 +27,11 @@ if (!addonAuthUrl) console.warn('BITCHORD_ADDON_AUTH_URL is not set (app/.env.lo
 const lastfmApiKey = (appEnv.BITCHORD_LASTFM_API_KEY ?? '').trim();
 const lastfmSecret = (appEnv.BITCHORD_LASTFM_SECRET ?? '').trim();
 if (!lastfmApiKey || !lastfmSecret) console.warn('BITCHORD_LASTFM_API_KEY / BITCHORD_LASTFM_SECRET are not set (app/.env.local): Last.fm scrobbling won’t be offered in this build.');
+// Update repository and channel (src/updateRelease.ts). Unset defaults to upstream stable;
+// fork builds set BITCHORD_UPDATE_REPO and BITCHORD_UPDATE_CHANNEL=disabled.
+const updateRepo =
+  appEnv.BITCHORD_UPDATE_REPO === undefined ? 'TeamBitChord/BitChord-PC' : appEnv.BITCHORD_UPDATE_REPO.trim();
+const updateChannel = appEnv.BITCHORD_UPDATE_CHANNEL === undefined ? 'stable' : appEnv.BITCHORD_UPDATE_CHANNEL.trim();
 
 if (process.argv.includes('--with-app')) {
   // app's own Vite, with its own config (and its check for the party server).
@@ -57,6 +62,8 @@ const common = {
     __ADDON_AUTH_URL__: JSON.stringify(addonAuthUrl),
     __LASTFM_API_KEY__: JSON.stringify(lastfmApiKey),
     __LASTFM_SECRET__: JSON.stringify(lastfmSecret),
+    __UPDATE_REPO__: JSON.stringify(updateRepo),
+    __UPDATE_CHANNEL__: JSON.stringify(updateChannel),
   },
 };
 

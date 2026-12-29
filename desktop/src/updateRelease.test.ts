@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { LATEST_RELEASE_API, isNewer, pickAsset, readRelease, tagNamesVersion } from './updateRelease';
+import {
+  LATEST_RELEASE_API,
+  RELEASES_PAGE,
+  UPDATE_REPO,
+  isNewer,
+  pickAsset,
+  readRelease,
+  resolveUpdateConfig,
+  tagNamesVersion,
+} from './updateRelease';
 
 const asset = (name: string, extra: Record<string, unknown> = {}) => ({
   name,
@@ -104,5 +113,88 @@ describe('updateRelease', () => {
     const update = readRelease(release({ assets: [] }), '1.11.0', 'nsis', 'x64');
     expect(update?.asset).toBeNull();
     expect(update?.releaseUrl).toContain('TeamBitChord/BitChord-PC');
+  });
+
+  it('defaults update config to upstream stable', () => {
+    expect(resolveUpdateConfig()).toEqual({
+      repo: UPDATE_REPO,
+      channel: 'stable',
+      apiUrl: LATEST_RELEASE_API,
+      releasesPage: RELEASES_PAGE,
+    });
+    expect(resolveUpdateConfig(undefined, undefined)).toEqual({
+      repo: 'TeamBitChord/BitChord-PC',
+      channel: 'stable',
+      apiUrl: 'https://api.github.com/repos/TeamBitChord/BitChord-PC/releases/latest',
+      releasesPage: 'https://github.com/TeamBitChord/BitChord-PC/releases/latest',
+    });
+  });
+
+  it('configures fork disabled builds with no API URL and the fork releases page', () => {
+    expect(resolveUpdateConfig('sivaramsajeesh/BitChord-PC', 'disabled')).toEqual({
+      repo: 'sivaramsajeesh/BitChord-PC',
+      channel: 'disabled',
+      apiUrl: null,
+      releasesPage: 'https://github.com/sivaramsajeesh/BitChord-PC/releases',
+    });
+  });
+
+  it('never offers upstream releases when channel is disabled', () => {
+    expect(readRelease(release({ tag_name: 'v1.12' }), '1.12.0-stability.1', 'nsis', 'x64', 'disabled')).toBeNull();
+    expect(readRelease(release({ tag_name: 'v1.13' }), '1.12.0-stability.1', 'nsis', 'x64', 'disabled')).toBeNull();
+    expect(readRelease(release({ tag_name: 'v1.12' }), '1.11.0-stability.1', 'nsis', 'x64', 'disabled')).toBeNull();
+  });
+
+  it('fails safe to disabled for invalid or unknown channels', () => {
+    for (const badChannel of ['nightly', 'stabel', 'prerelease', '']) {
+      expect(resolveUpdateConfig('TeamBitChord/BitChord-PC', badChannel)).toEqual({
+        repo: 'TeamBitChord/BitChord-PC',
+        channel: 'disabled',
+        apiUrl: null,
+        releasesPage: 'https://github.com/TeamBitChord/BitChord-PC/releases',
+      });
+    }
+  });
+
+  it('fails safe to disabled with the default GitHub repo for invalid repo strings', () => {
+    const badRepos = [
+      '',
+      '   ',
+      'https://evil.example/owner/repo',
+      'owner/repo with spaces',
+      '../other/repo',
+      'owner/..',
+      'just-one-segment',
+      'owner/repo/extra',
+    ];
+    for (const badRepo of badRepos) {
+      expect(resolveUpdateConfig(badRepo, 'stable')).toEqual({
+        repo: UPDATE_REPO,
+        channel: 'disabled',
+        apiUrl: null,
+        releasesPage: `https://github.com/${UPDATE_REPO}/releases`,
+      });
+    }
+    expect(resolveUpdateConfig('', undefined)).toEqual({
+      repo: UPDATE_REPO,
+      channel: 'disabled',
+      apiUrl: null,
+      releasesPage: `https://github.com/${UPDATE_REPO}/releases`,
+    });
+  });
+
+  it('keeps prerelease suffixes distinct when matching release tags to versions', () => {
+    expect(tagNamesVersion('v1.12', '1.12.0-stability.1')).toBe(false);
+    expect(tagNamesVersion('v1.12.0-stability.1', '1.12.0-stability.1')).toBe(true);
+    expect(tagNamesVersion('v1.12.0-stability.2', '1.12.0-stability.1')).toBe(false);
+    expect(tagNamesVersion('v1.12.0-stability.1', '1.12.0')).toBe(false);
+    expect(tagNamesVersion('v1.12', '1.12.0')).toBe(true);
+    expect(tagNamesVersion('v1.12.0', '1.12')).toBe(true);
+  });
+
+  it('preserves upstream prerelease-vs-stable and malformed/missing-asset edge cases', () => {
+    expect(isNewer('1.12', '1.12.0-stability.1')).toBe(true);
+    expect(readRelease(release({ tag_name: 'v1.12' }), '1.11.0', 'deb', 'arm64')?.asset).toBeNull();
+    expect(readRelease(release({ tag_name: 'bad-tag' }), '1.11.0', 'nsis', 'x64')).toBeNull();
   });
 });
