@@ -15,7 +15,9 @@ import { installEngine, type RequestContext } from './dnr';
 import { releaseMemoryWhileHidden } from './memory';
 import { attachTrayWindow, closeToTray, flushDesktopSettings, isQuitting, onSessionEnd, resolveTrayRpc, settingsNow, setUpTray, updateTrayPlayback } from './tray';
 import { setUpThumbar, type ThumbarController } from './thumbar';
-import { ensureAppFolders } from './appPaths';
+import { appRootFor, ensureAppFolders } from './appPaths';
+import { currentAppIdentity } from './appIdentity';
+import { previewMigration, runMigration, type MigrationItemId, type MigrationPreview, type MigrationResult } from './migration';
 import { detectDesktopLogHeading } from './deviceInfo';
 import { deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioRequest, handleLocalThumbRequest, listDownloads, readDownloadCover, readLyrics, revealDownload, saveAnimatedArt, saveDownload, saveLyrics } from './downloads';
 import { configFlush, configGet, configSet } from './configStore';
@@ -103,6 +105,12 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 // decodes that an otherwise quiet music player can leave uncollected for
 // minutes. Measured: 273 MB → 123 MB in the page's process.
 app.commandLine.appendSwitch('js-flags', '--expose-gc');
+
+const IDENTITY = currentAppIdentity(DEV);
+if (IDENTITY.isFork) {
+  app.setName(IDENTITY.productName);
+  app.setPath('userData', join(app.getPath('appData'), IDENTITY.userDataName));
+}
 
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -315,7 +323,7 @@ function createMainWindow(): void {
     height: 820,
     minWidth: 760,
     minHeight: 560,
-    title: 'BitChord',
+    title: IDENTITY.windowTitle,
     show: false,
     backgroundColor: '#000000',
     autoHideMenuBar: true,
@@ -545,6 +553,45 @@ app.whenReady().then(async () => {
   });
   ipcMain.on('bitchord-desktop:open-external', (event, url: unknown) => {
     if (fromPage(event) && typeof url === 'string') openExternally(url);
+  });
+
+  const emptyMigrationPreview = (): MigrationPreview => ({
+    available: false,
+    sourceAppRoot: '',
+    sourceUserData: '',
+    targetAppRoot: '',
+    targetUserData: '',
+    items: [],
+    excluded: [],
+  });
+  const emptyMigrationResult = (): MigrationResult => ({
+    items: [],
+    summary: {
+      copied: 0,
+      skippedExisting: 0,
+      missing: 0,
+      partial: 0,
+      failed: 0,
+      copiedFiles: 0,
+      skippedFiles: 0,
+      failedFiles: 0,
+      errors: [],
+    },
+  });
+  const migrationPaths = () => ({
+    sourceAppRoot: appRootFor(IDENTITY.upstreamAppRootFolder),
+    sourceUserData: join(app.getPath('appData'), IDENTITY.upstreamUserDataName),
+    targetAppRoot: appRootFor(IDENTITY.appRootFolder),
+    targetUserData: app.getPath('userData'),
+  });
+  ipcMain.handle('bitchord-migration:preview', (event) => {
+    if (!fromPage(event) || !IDENTITY.isFork) return emptyMigrationPreview();
+    return previewMigration(migrationPaths());
+  });
+  ipcMain.handle('bitchord-migration:copy', (event, selectedIds: unknown) => {
+    if (!fromPage(event) || !IDENTITY.isFork || !Array.isArray(selectedIds)) return emptyMigrationResult();
+    const ids = selectedIds.filter((id): id is string => typeof id === 'string') as MigrationItemId[];
+    return runMigration(migrationPaths(), ids);
   });
 
   // Native Bit-Perfect audio engine: WASAPI Exclusive, Windows only.

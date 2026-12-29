@@ -1,4 +1,5 @@
 import { app, BrowserWindow, session, shell } from 'electron';
+import { currentAppIdentity } from './appIdentity';
 
 /**
  * The app's built-in browser: sign-in windows for Google (YouTube Music),
@@ -78,7 +79,7 @@ export function openBrowserWindow(url: string, parent?: BrowserWindow | null): B
   const win = new BrowserWindow({
     width: 520,
     height: 760,
-    title: 'BitChord',
+    title: currentAppIdentity().windowTitle,
     autoHideMenuBar: true,
     ...(parent && !parent.isDestroyed() ? { parent } : {}),
     webPreferences: {

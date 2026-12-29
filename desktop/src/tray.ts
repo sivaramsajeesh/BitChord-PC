@@ -12,6 +12,7 @@ import {
   type Rectangle,
 } from 'electron';
 import { join } from 'node:path';
+import { currentAppIdentity } from './appIdentity';
 import { FileStorage } from './storage';
 import { configSet } from './configStore';
 
@@ -617,7 +618,7 @@ export function closeToTray(window: BrowserWindow, event: Electron.Event): void 
     if (seen || process.platform !== 'win32' || !tray) return;
     tray.displayBalloon({
       iconType: 'info',
-      title: 'BitChord is still running',
+      title: `${currentAppIdentity().productName} is still running`,
       content: 'Music keeps playing. Click the tray icon to bring BitChord back, or right-click it to quit.',
     });
     await settingsStore().set({ trayHintShown: true });

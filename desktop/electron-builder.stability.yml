@@ -1,0 +1,18 @@
+# BitChord Stability fork packaging overrides.
+# Keeps desktop/electron-builder.yml and desktop/build/installer.nsh untouched
+# for official upstream builds while isolating this fork's OS/installer identity.
+extends: ./electron-builder.yml
+
+appId: io.github.sivaramsajeesh.bitchord-stability
+productName: BitChord Stability
+artifactName: BitChord-Stability-${version}-${os}-${arch}.${ext}
+
+nsis:
+  # Overrides build/installer.nsh so the fork never uninstalls the legacy
+  # Compose MSI or warns about/touches %LOCALAPPDATA%\BitChord.
+  include: build/installer.stability.nsh
+  shortcutName: BitChord Stability
+  uninstallDisplayName: BitChord Stability ${version}
+
+linux:
+  executableName: bitchord-stability

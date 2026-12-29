@@ -1,21 +1,30 @@
 import { app } from 'electron';
 import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { currentAppIdentity } from './appIdentity';
 
 /** Dev builds (launched with --dev) get their own folder, so they never clobber a release install's data. */
 export const DEV = process.argv.includes('--dev');
 
-/** The app's own folder in the user's Music directory. */
-export function appRoot(): string {
+/** The user's Music directory, falling back to `home/Music` before an OS music path is configured. */
+export function musicDir(): string {
   // Electron may throw before an OS music folder has been configured.
   // Keep settings and playback usable even in a fresh desktop profile.
-  let music: string;
   try {
-    music = app.getPath('music');
+    return app.getPath('music');
   } catch {
-    music = join(app.getPath('home'), 'Music');
+    return join(app.getPath('home'), 'Music');
   }
-  return join(music, DEV ? 'BitChord-Dev' : 'BitChord');
+}
+
+/** Resolves a named app folder inside the user's Music directory (used by both active app and opt-in migration). */
+export function appRootFor(folderName: string): string {
+  return join(musicDir(), folderName);
+}
+
+/** The app's own folder in the user's Music directory. */
+export function appRoot(): string {
+  return appRootFor(currentAppIdentity(DEV).appRootFolder);
 }
 
 /** The subfolders created inside it on first run. */

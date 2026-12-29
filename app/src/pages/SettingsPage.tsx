@@ -2,7 +2,7 @@ import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { ChevronRight, Download, Laptop, Monitor, Palette, PlayCircle, Puzzle, Search, User, Users, Video, X } from 'lucide-react';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { config } from '@/config';
-import { desktop } from '@/desktop';
+import { desktop, type MigrationItemId, type MigrationPreview, type MigrationResult } from '@/desktop';
 import { PageHeader } from '@/components/PageHeader';
 import { PrefetchLink } from '@/components/PrefetchLink';
 import { useParty } from '@/party/useParty';
@@ -57,6 +57,152 @@ function ConnectLinkRow() {
       ? `Connected to ${connected.map((d) => d.name).join(', ')}`
       : 'Play on your phone over Wi-Fi, hotspot or USB';
   return <LinkRow to="/settings/connect" icon={<Laptop size={20} />} title="Connect to Phone" value={value} />;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Opt-in, copy-only upstream import card (shown only on fork builds when upstream data is detected). */
+function MigrationCard() {
+  const [preview, setPreview] = useState<MigrationPreview | null>(null);
+  const [selected, setSelected] = useState<ReadonlySet<MigrationItemId>>(() => new Set());
+  const [copying, setCopying] = useState(false);
+  const [result, setResult] = useState<MigrationResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const api = desktop?.migration;
+    if (!config.desktop || !api) return;
+    let alive = true;
+    void api
+      .preview()
+      .then((next) => {
+        if (!alive) return;
+        setPreview(next);
+        if (next.available) {
+          setSelected(new Set(next.items.filter((item) => item.selectedByDefault && !item.existsInTarget).map((item) => item.id)));
+        }
+      })
+      .catch(() => {
+        // Leave hidden if preview fails.
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  if (!config.desktop || !desktop?.migration || !preview?.available) return null;
+
+  const toggle = (id: MigrationItemId) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const runCopy = async () => {
+    const api = desktop?.migration;
+    if (!api || copying || selected.size === 0) return;
+    setCopying(true);
+    setError(null);
+    try {
+      const ids = preview.items.filter((item) => selected.has(item.id)).map((item) => item.id);
+      const outcome = await api.copy(ids);
+      setResult(outcome);
+      const refreshed = await api.preview();
+      setPreview(refreshed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Migration failed');
+    } finally {
+      setCopying(false);
+    }
+  };
+
+  return (
+    <section className={`${settingsUi.group} mb-4 p-4`}>
+      <h2 className="type-subhead-emphasized text-primary">Import from Upstream BitChord</h2>
+      <p className="mt-1 type-footnote text-secondary">
+        Copy-only import: upstream files are left untouched and existing files in BitChord Stability are never overwritten.
+      </p>
+      <ul className="mt-3 flex flex-col gap-2.5">
+        {preview.items.map((item) => (
+          <li key={item.id} className="flex items-start gap-2.5">
+            <input
+              type="checkbox"
+              className="mt-0.5 size-4 accent-key"
+              checked={selected.has(item.id)}
+              disabled={copying}
+              onChange={() => toggle(item.id)}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="type-subhead text-primary">{item.label}</span>
+                <span className="type-caption-1 text-secondary">
+                  {item.kind === 'directory'
+                    ? `${item.fileCount} ${item.fileCount === 1 ? 'file' : 'files'} · ${formatBytes(item.sizeBytes)}`
+                    : formatBytes(item.sizeBytes)}
+                </span>
+                {item.existsInTarget && (
+                  <span className="type-caption-1 text-tertiary">Already exists (will skip)</span>
+                )}
+              </div>
+              <p className="break-all type-caption-1 text-tertiary">
+                {item.sourcePath} → {item.destPath}
+              </p>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-3 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          className="rounded-pill bg-key px-4 py-1.5 type-subhead-emphasized text-white disabled:opacity-40"
+          disabled={copying || selected.size === 0}
+          onClick={() => void runCopy()}
+        >
+          {copying ? 'Copying…' : 'Copy Selected'}
+        </button>
+        {error && <span className="type-footnote text-destructive">{error}</span>}
+      </div>
+      {result && (
+        <div className="mt-3 border-t border-quinary pt-3">
+          <p className="type-caption-1 text-secondary">
+            Result: {result.summary.copied} copied, {result.summary.skippedExisting} skipped, {result.summary.partial} partial,{' '}
+            {result.summary.missing} missing, {result.summary.failed} failed
+          </p>
+          <ul className="mt-1.5 flex flex-col gap-1">
+            {result.items.map((item) => (
+              <li key={item.id} className="type-caption-1 text-primary">
+                <span className="font-medium">{item.id}</span>: {item.status}
+                {item.copiedFiles + item.skippedFiles + item.failedFiles > 0 &&
+                  ` (${item.copiedFiles} copied, ${item.skippedFiles} skipped, ${item.failedFiles} failed)`}
+                {item.errors.length > 0 && (
+                  <span className="block text-destructive">{item.errors.join('; ')}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {preview.excluded.length > 0 && (
+        <div className="mt-3 border-t border-quinary pt-3">
+          <h3 className="type-caption-1 font-medium text-secondary">Excluded (never copied)</h3>
+          <ul className="mt-1.5 flex flex-col gap-1">
+            {preview.excluded.map((entry) => (
+              <li key={entry.label} className="type-caption-1 text-tertiary">
+                <span className="text-secondary">{entry.label}</span> — {entry.reason}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
 }
 
 const DESKTOP_DETAIL = desktop?.platform === 'darwin' ? 'Menu bar' : 'System tray';
@@ -163,6 +309,8 @@ export default function SettingsPage() {
         {q && !anyMatch && (
           <p className="py-10 text-center type-body text-secondary">No settings match “{query.trim()}”</p>
         )}
+
+        {!q && <MigrationCard />}
 
         {!q && (
           <footer className="mt-6 mb-2 text-center type-caption-1 leading-[18px] text-secondary">

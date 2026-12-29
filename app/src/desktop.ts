@@ -303,6 +303,70 @@ interface DesktopApi {
     send(id: string, message: SessionMessage): Promise<boolean>;
     onEvent(callback: (event: ConnectEvent) => void): () => void;
   };
+  /** Opt-in copy-only migration from upstream BitChord (fork builds only; desktop/src/migration.ts). */
+  migration?: {
+    preview(): Promise<MigrationPreview>;
+    copy(ids: MigrationItemId[]): Promise<MigrationResult>;
+  };
+}
+
+export type MigrationItemId = 'settings' | 'desktop-prefs' | 'models';
+
+export interface MigrationExcludedItem {
+  label: string;
+  reason: string;
+}
+
+export interface MigrationPreviewItem {
+  id: MigrationItemId;
+  label: string;
+  kind: 'file' | 'directory';
+  sourcePath: string;
+  destPath: string;
+  existsInTarget: boolean;
+  sizeBytes: number;
+  fileCount: number;
+  selectedByDefault: boolean;
+}
+
+export interface MigrationPreview {
+  available: boolean;
+  sourceAppRoot: string;
+  sourceUserData: string;
+  targetAppRoot: string;
+  targetUserData: string;
+  items: MigrationPreviewItem[];
+  excluded: readonly MigrationExcludedItem[];
+}
+
+export type MigrationItemStatus = 'copied' | 'skipped-existing' | 'missing' | 'partial' | 'failed';
+
+export interface MigrationItemResult {
+  id: MigrationItemId;
+  status: MigrationItemStatus;
+  sourcePath: string | null;
+  destPath: string | null;
+  copiedFiles: number;
+  skippedFiles: number;
+  failedFiles: number;
+  errors: string[];
+}
+
+export interface MigrationSummary {
+  copied: number;
+  skippedExisting: number;
+  missing: number;
+  partial: number;
+  failed: number;
+  copiedFiles: number;
+  skippedFiles: number;
+  failedFiles: number;
+  errors: string[];
+}
+
+export interface MigrationResult {
+  items: MigrationItemResult[];
+  summary: MigrationSummary;
 }
 
 export type ScrobbleService = 'lastfm' | 'listenbrainz' | 'resonance';

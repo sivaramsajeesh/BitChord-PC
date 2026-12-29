@@ -32,6 +32,12 @@ if (!lastfmApiKey || !lastfmSecret) console.warn('BITCHORD_LASTFM_API_KEY / BITC
 const updateRepo =
   appEnv.BITCHORD_UPDATE_REPO === undefined ? 'TeamBitChord/BitChord-PC' : appEnv.BITCHORD_UPDATE_REPO.trim();
 const updateChannel = appEnv.BITCHORD_UPDATE_CHANNEL === undefined ? 'stable' : appEnv.BITCHORD_UPDATE_CHANNEL.trim();
+// Application identity flavor (src/appIdentity.ts). Unset defaults to upstream;
+// fork builds set BITCHORD_APP_FLAVOR=stability. Fail loudly on anything else.
+const appFlavor = appEnv.BITCHORD_APP_FLAVOR === undefined ? 'upstream' : appEnv.BITCHORD_APP_FLAVOR;
+if (appFlavor !== 'upstream' && appFlavor !== 'stability') {
+  throw new Error(`Invalid BITCHORD_APP_FLAVOR: ${JSON.stringify(appFlavor)} (expected "upstream" or "stability")`);
+}
 
 if (process.argv.includes('--with-app')) {
   // app's own Vite, with its own config (and its check for the party server).
@@ -64,6 +70,7 @@ const common = {
     __LASTFM_SECRET__: JSON.stringify(lastfmSecret),
     __UPDATE_REPO__: JSON.stringify(updateRepo),
     __UPDATE_CHANNEL__: JSON.stringify(updateChannel),
+    __APP_FLAVOR__: JSON.stringify(appFlavor),
   },
 };
 

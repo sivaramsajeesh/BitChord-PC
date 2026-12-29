@@ -193,6 +193,10 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
       return () => ipcRenderer.removeListener('bitchord-update:event', handler);
     },
   },
+  migration: {
+    preview: () => ipcRenderer.invoke('bitchord-migration:preview'),
+    copy: (ids: string[]) => ipcRenderer.invoke('bitchord-migration:copy', ids),
+  },
   windowControls: {
     minimize: () => ipcRenderer.send('window:minimize'),
     maximize: () => ipcRenderer.send('window:maximize'),
