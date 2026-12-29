@@ -4,14 +4,22 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { config } from '@/config';
+import type { MigrationItemId, MigrationPreview, MigrationResult } from '@/desktop';
 
 const { mockOpenExternal, mockDesktop } = vi.hoisted(() => {
   const openExternal = vi.fn();
   const desktop = {
     platform: 'win32',
+    migration: undefined as NonNullable<typeof import('@/desktop').desktop>['migration'],
     openExternal: (...args: unknown[]) => openExternal(...args),
   };
   return { mockOpenExternal: openExternal, mockDesktop: desktop };
+});
+
+vi.mock('@/config', async (importOriginal) => {
+  const { config } = await importOriginal<typeof import('@/config')>();
+  return { config: { ...config, get desktop() { return true; } } };
 });
 
 vi.mock('@/desktop', () => ({
@@ -44,6 +52,7 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   mockOpenExternal.mockClear();
+  mockDesktop.migration = undefined;
 });
 
 afterEach(() => {
@@ -52,18 +61,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function renderSettings() {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  root.render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter>
+        <SettingsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+function search(value: string) {
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="Search settings"]')!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  setter.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 describe('SettingsPage colophon', () => {
   it('renders BitChord Desktop with its version in the footer, and hides it during search', () => {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    act(() => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <MemoryRouter>
-            <SettingsPage />
-          </MemoryRouter>
-        </QueryClientProvider>,
-      );
-    });
+    act(renderSettings);
 
     const footer = host.querySelector('footer');
     expect(footer).not.toBeNull();
@@ -82,12 +100,201 @@ describe('SettingsPage colophon', () => {
     act(() => devLink.click());
     expect(mockOpenExternal).toHaveBeenCalledWith('https://github.com/TeamBitChord/BitChord-PC/graphs/contributors');
 
-    const input = host.querySelector('input[aria-label="Search settings"]') as HTMLInputElement;
-    act(() => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-      setter.call(input, 'downloads');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    act(() => search('downloads'));
     expect(host.querySelector('footer')).toBeNull();
+  });
+});
+
+describe('SettingsPage upstream import', () => {
+  const heading = 'Import from Upstream BitChord';
+  const preview = vi.fn<() => Promise<MigrationPreview>>();
+  const copy = vi.fn<(ids: MigrationItemId[]) => Promise<MigrationResult>>();
+  const boxes = () => Array.from(host.querySelectorAll<HTMLInputElement>('section input[type="checkbox"]'));
+  const button = (text = 'Copy Selected') =>
+    Array.from(host.querySelectorAll('button')).find((node) => node.textContent === text)!;
+
+  function listing(existing: MigrationItemId[] = []): MigrationPreview {
+    return {
+      available: true,
+      sourceAppRoot: '/old', sourceUserData: '/old/user', targetAppRoot: '/new', targetUserData: '/new/user',
+      items: (['settings', 'desktop-prefs', 'models'] as const).map((id) => ({
+        id, label: id, kind: id === 'models' ? 'directory' : 'file',
+        sourcePath: '/old/' + id, destPath: '/new/' + id, existsInTarget: existing.includes(id),
+        sizeBytes: 2048, fileCount: id === 'models' ? 3 : 1, selectedByDefault: id !== 'models',
+      })),
+      excluded: [{ label: 'Pairing keys', reason: 'Device specific' }],
+    };
+  }
+
+  function outcome(partial = false): MigrationResult {
+    const items: MigrationResult['items'] = [{
+      id: 'settings', status: 'copied', sourcePath: '/old/settings', destPath: '/new/settings',
+      copiedFiles: 1, skippedFiles: 0, failedFiles: 0, errors: [],
+    }];
+    if (partial) items.push({
+      id: 'models', status: 'partial', sourcePath: '/old/models', destPath: '/new/models',
+      copiedFiles: 1, skippedFiles: 1, failedFiles: 1, errors: ['model.bin denied'],
+    });
+    return {
+      items,
+      summary: {
+        copied: 1, skippedExisting: 0, missing: 0, failed: 0, partial: partial ? 1 : 0,
+        copiedFiles: partial ? 2 : 1, failedFiles: partial ? 1 : 0, skippedFiles: partial ? 1 : 0,
+        errors: partial ? ['model.bin denied'] : [],
+      },
+    };
+  }
+
+  beforeEach(() => {
+    preview.mockReset().mockResolvedValue(listing(['desktop-prefs']));
+    copy.mockReset().mockResolvedValue(outcome());
+    mockDesktop.migration = { preview, copy };
+  });
+
+  it('hides the importer without a bridge', async () => {
+    mockDesktop.migration = undefined;
+    await act(renderSettings);
+    expect(host.textContent).not.toContain(heading);
+    expect(preview).not.toHaveBeenCalled();
+  });
+
+  it('does not contact the bridge in web mode', async () => {
+    vi.spyOn(config, 'desktop', 'get').mockReturnValue(false);
+    await act(renderSettings);
+    expect(host.textContent).not.toContain(heading);
+    expect(preview).not.toHaveBeenCalled();
+  });
+
+  it('can retry an initial preview failure without automatically copying', async () => {
+    preview.mockRejectedValueOnce(new Error('disconnected'));
+    await act(renderSettings);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('disconnected');
+    await act(() => button('Retry preview').click());
+    expect(boxes()).toHaveLength(3);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it('hides an unavailable preview without copying', async () => {
+    preview.mockResolvedValueOnce({ ...listing(), items: [], available: false });
+    await act(renderSettings);
+    expect(host.textContent).not.toContain(heading);
+    expect(copy).not.toHaveBeenCalled();
+  });
+
+  it('labels choices, skips existing files and permits missing models in an existing folder', async () => {
+    preview.mockResolvedValue(listing(['desktop-prefs', 'models']));
+    await act(renderSettings);
+    expect(host.textContent).toContain('Pairing keys');
+    expect(host.textContent).toContain('3 files · 2.0 KB');
+    expect(boxes().map((box) => box.checked)).toEqual([true, false, false]);
+    expect(boxes().map((box) => box.disabled)).toEqual([false, true, false]);
+    expect(boxes().map((box) => box.getAttribute('aria-label'))).toEqual(['settings', 'desktop-prefs', 'models']);
+    expect(host.textContent).toContain('Only missing files');
+    expect(copy).not.toHaveBeenCalled();
+    await act(() => boxes()[0]!.click());
+    expect(button().disabled).toBe(true);
+    await act(() => boxes()[2]!.click());
+    copy.mockRejectedValueOnce(new Error('busy'));
+    await act(() => button().click());
+    expect(copy).toHaveBeenCalledWith(['models']);
+  });
+
+  it('issues one copy for rapid clicks and clears completed selections after refreshing', async () => {
+    let resolve!: (result: MigrationResult) => void;
+    copy.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+    await act(renderSettings);
+    const submit = button();
+    await act(() => { submit.click(); submit.click(); });
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(copy).toHaveBeenCalledWith(['settings']);
+    expect(boxes().every((box) => box.disabled)).toBe(true);
+    preview.mockResolvedValueOnce(listing(['settings', 'desktop-prefs']));
+    await act(() => resolve(outcome()));
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain('1 copied');
+    expect(boxes()[0]!.checked).toBe(false);
+    expect(button().disabled).toBe(true);
+  });
+
+  it('reports partial file errors and retries only the incomplete selection', async () => {
+    copy.mockResolvedValueOnce(outcome(true));
+    await act(renderSettings);
+    await act(() => boxes()[2]!.click());
+    preview.mockResolvedValue(listing(['settings', 'desktop-prefs', 'models']));
+    await act(() => button().click());
+    expect(host.textContent).toContain('1 partial');
+    expect(host.textContent).toContain('model.bin denied');
+    expect(host.textContent).toContain('1 copied, 1 skipped, 1 failed');
+    await act(() => button().click());
+    expect(copy.mock.calls).toEqual([[['settings', 'models']], [['models']]]);
+  });
+
+  it('retries failed files without resubmitting skipped or missing items', async () => {
+    preview.mockResolvedValueOnce(listing());
+    const result = outcome();
+    result.items = listing().items.map(({ id, sourcePath, destPath }) => ({
+      id, sourcePath, destPath, copiedFiles: 0,
+      status: id === 'settings' ? 'failed' : id === 'models' ? 'missing' : 'skipped-existing',
+      failedFiles: id === 'settings' ? 1 : 0, skippedFiles: id === 'desktop-prefs' ? 1 : 0,
+      errors: id === 'settings' ? ['settings unavailable'] : [],
+    }));
+    result.summary = {
+      copied: 0, skippedExisting: 1, partial: 0, missing: 1, failed: 1,
+      copiedFiles: 0, skippedFiles: 1, failedFiles: 1, errors: ['settings unavailable'],
+    };
+    copy.mockResolvedValueOnce(result);
+    await act(renderSettings);
+    await act(() => boxes()[2]!.click());
+    await act(() => button().click());
+    const report = host.querySelector('[role="status"]')!.textContent;
+    expect(report).toContain('settings unavailable');
+    expect(report).toContain('desktop-prefs: skipped-existing');
+    expect(report).toContain('models: missing');
+    expect(boxes().map((box) => box.checked)).toEqual([true, false, false]);
+    await act(() => button().click());
+    expect(copy).toHaveBeenLastCalledWith(['settings']);
+  });
+
+  it('keeps a copy error retryable and removes the error on success', async () => {
+    copy.mockRejectedValueOnce(new Error('disk full'));
+    await act(renderSettings);
+    await act(() => button().click());
+    expect(host.textContent).toContain('disk full');
+    expect(button().disabled).toBe(false);
+    await act(() => button().click());
+    expect(copy).toHaveBeenCalledTimes(2);
+    expect(host.textContent).not.toContain('disk full');
+    expect(host.textContent).toContain('1 copied');
+  });
+
+  it('keeps the result if the source disappears after copying', async () => {
+    await act(renderSettings);
+    preview.mockResolvedValueOnce({ ...listing(), items: [], available: false });
+    await act(() => button().click());
+    expect(host.textContent).toContain('1 copied');
+    expect(boxes()).toHaveLength(0);
+  });
+
+  it('retries a failed refresh without repeating the successful copy', async () => {
+    await act(renderSettings);
+    preview.mockRejectedValueOnce(new Error('preview offline'));
+    await act(() => button().click());
+    expect(host.textContent).toContain('1 copied');
+    expect(host.textContent).toContain('preview offline');
+    await act(() => button('Retry preview').click());
+    expect(preview).toHaveBeenCalledTimes(3);
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(host.textContent).not.toContain('preview offline');
+  });
+
+  it('preserves opt-outs across a settings search', async () => {
+    await act(renderSettings);
+    await act(() => boxes()[0]!.click());
+    await act(() => search('downloads'));
+    expect(host.textContent).not.toContain(heading);
+    await act(() => search(''));
+    expect(button().disabled).toBe(true);
+    expect(preview).toHaveBeenCalledTimes(1);
   });
 });

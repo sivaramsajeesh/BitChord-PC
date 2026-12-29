@@ -192,6 +192,19 @@ describe('previewMigration', () => {
     expect(models?.fileCount).toBe(1);
     expect(models?.sizeBytes).toBe(50);
   });
+
+  it('omits an existing empty models directory and empty nested subdirectories', () => {
+    mkdirSync(join(paths.sourceUserData, 'models', 'nested-empty'), { recursive: true });
+
+    const onlyEmpty = previewMigration(paths);
+    expect(onlyEmpty.available).toBe(false);
+    expect(onlyEmpty.items).toEqual([]);
+
+    writeFile(join(paths.sourceAppRoot, 'config', 'settings.json'), JSON.stringify({ theme: 'dark' }));
+    const withSettings = previewMigration(paths);
+    expect(withSettings.available).toBe(true);
+    expect(withSettings.items.map((item) => item.id)).toEqual(['settings']);
+  });
 });
 
 describe('runMigration', () => {
@@ -428,6 +441,36 @@ describe('runMigration', () => {
       partial: 0,
       failed: 0,
     });
+  });
+
+  it('reports missing and does not create target models directory when source models contains only empty directories', () => {
+    mkdirSync(join(paths.sourceUserData, 'models', 'nested-empty'), { recursive: true });
+
+    const result = runMigration(paths, ['models']);
+    expect(result.items).toEqual([
+      {
+        id: 'models',
+        status: 'missing',
+        sourcePath: join(paths.sourceUserData, 'models'),
+        destPath: join(paths.targetUserData, 'models'),
+        copiedFiles: 0,
+        skippedFiles: 0,
+        failedFiles: 0,
+        errors: [],
+      },
+    ]);
+    expect(result.summary).toMatchObject({
+      copied: 0,
+      skippedExisting: 0,
+      missing: 1,
+      partial: 0,
+      failed: 0,
+      copiedFiles: 0,
+      skippedFiles: 0,
+      failedFiles: 0,
+      errors: [],
+    });
+    expect(existsSync(join(paths.targetUserData, 'models'))).toBe(false);
   });
 
   it('copies models recursively with partial status when a source file is unreadable', () => {

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { ChevronRight, Download, Laptop, Monitor, Palette, PlayCircle, Puzzle, Search, User, Users, Video, X } from 'lucide-react';
 import { ensureAddonsLoaded, useAddons } from '@/addons/store';
 import { config } from '@/config';
@@ -66,35 +66,41 @@ function formatBytes(bytes: number): string {
 }
 
 /** Opt-in, copy-only upstream import card (shown only on fork builds when upstream data is detected). */
-function MigrationCard() {
+function MigrationCard({ hidden }: { hidden: boolean }) {
   const [preview, setPreview] = useState<MigrationPreview | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<MigrationItemId>>(() => new Set());
   const [copying, setCopying] = useState(false);
+  const copyInFlight = useRef(false);
   const [result, setResult] = useState<MigrationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     const api = desktop?.migration;
     if (!config.desktop || !api) return;
     let alive = true;
-    void api
-      .preview()
-      .then((next) => {
-        if (!alive) return;
-        setPreview(next);
-        if (next.available) {
-          setSelected(new Set(next.items.filter((item) => item.selectedByDefault && !item.existsInTarget).map((item) => item.id)));
-        }
-      })
-      .catch(() => {
-        // Leave hidden if preview fails.
+    void api.preview().then((next) => {
+      if (!alive) return;
+      // Never reselect successful copies or opt users into new items on refresh.
+      const incomplete = new Set(result?.items
+        .filter((item) => item.status === 'partial' || item.status === 'failed')
+        .map((item) => item.id));
+      const choices = next.items.filter((item) => {
+        if (result) return incomplete.has(item.id) && (item.kind === 'directory' || !item.existsInTarget);
+        return item.selectedByDefault && !item.existsInTarget;
       });
+      setSelected(new Set(choices.map((item) => item.id)));
+      setPreview(next);
+    }).catch((err: unknown) => {
+      if (alive) setPreviewError(err instanceof Error ? err.message : 'Preview unavailable');
+    });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [result, retry]);
 
-  if (!config.desktop || !desktop?.migration || !preview?.available) return null;
+  if (hidden || !config.desktop || !desktop?.migration || (!preview?.available && !result && !previewError)) return null;
 
   const toggle = (id: MigrationItemId) => {
     setSelected((prev) => {
@@ -107,18 +113,20 @@ function MigrationCard() {
 
   const runCopy = async () => {
     const api = desktop?.migration;
-    if (!api || copying || selected.size === 0) return;
+    if (!api || !preview?.available || copyInFlight.current || selected.size === 0) return;
+    // Two clicks can arrive before React renders the disabled button.
+    copyInFlight.current = true;
     setCopying(true);
     setError(null);
     try {
       const ids = preview.items.filter((item) => selected.has(item.id)).map((item) => item.id);
       const outcome = await api.copy(ids);
+      setPreview(null);
       setResult(outcome);
-      const refreshed = await api.preview();
-      setPreview(refreshed);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Migration failed');
     } finally {
+      copyInFlight.current = false;
       setCopying(false);
     }
   };
@@ -127,50 +135,68 @@ function MigrationCard() {
     <section className={`${settingsUi.group} mb-4 p-4`}>
       <h2 className="type-subhead-emphasized text-primary">Import from Upstream BitChord</h2>
       <p className="mt-1 type-footnote text-secondary">
-        Copy-only import: upstream files are left untouched and existing files in BitChord Stability are never overwritten.
+        BitChord Stability copies only missing files. Your original files stay in place.
       </p>
-      <ul className="mt-3 flex flex-col gap-2.5">
-        {preview.items.map((item) => (
-          <li key={item.id} className="flex items-start gap-2.5">
-            <input
-              type="checkbox"
-              className="mt-0.5 size-4 accent-key"
-              checked={selected.has(item.id)}
-              disabled={copying}
-              onChange={() => toggle(item.id)}
-            />
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <span className="type-subhead text-primary">{item.label}</span>
-                <span className="type-caption-1 text-secondary">
-                  {item.kind === 'directory'
-                    ? `${item.fileCount} ${item.fileCount === 1 ? 'file' : 'files'} · ${formatBytes(item.sizeBytes)}`
-                    : formatBytes(item.sizeBytes)}
-                </span>
-                {item.existsInTarget && (
-                  <span className="type-caption-1 text-tertiary">Already exists (will skip)</span>
-                )}
-              </div>
-              <p className="break-all type-caption-1 text-tertiary">
-                {item.sourcePath} → {item.destPath}
-              </p>
-            </div>
-          </li>
-        ))}
-      </ul>
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        <button
-          type="button"
-          className="rounded-pill bg-key px-4 py-1.5 type-subhead-emphasized text-white disabled:opacity-40"
-          disabled={copying || selected.size === 0}
-          onClick={() => void runCopy()}
-        >
-          {copying ? 'Copying…' : 'Copy Selected'}
-        </button>
-        {error && <span className="type-footnote text-destructive">{error}</span>}
-      </div>
+      {previewError && (
+        <div role="alert" className="mt-3 type-footnote text-destructive">
+          Couldn’t load the import preview. {previewError}{' '}
+          <button type="button" className="underline" onClick={() => {
+            setPreviewError(null);
+            setRetry((value) => value + 1);
+          }}>
+            Retry preview
+          </button>
+        </div>
+      )}
+      {preview?.available && (
+        <>
+          <ul className="mt-3 flex flex-col gap-2.5">
+            {preview.items.map((item) => (
+              <li key={item.id} className="flex items-start gap-2.5">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 size-4 accent-key"
+                  checked={selected.has(item.id)}
+                  aria-label={item.label}
+                  disabled={copying || (item.existsInTarget && item.kind === 'file')}
+                  onChange={() => toggle(item.id)}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="type-subhead text-primary">{item.label}</span>
+                    <span className="type-caption-1 text-secondary">
+                      {item.kind === 'directory'
+                        ? `${item.fileCount} ${item.fileCount === 1 ? 'file' : 'files'} · ${formatBytes(item.sizeBytes)}`
+                        : formatBytes(item.sizeBytes)}
+                    </span>
+                    {item.existsInTarget && (
+                      <span className="type-caption-1 text-tertiary">
+                        {item.kind === 'directory' ? 'Only missing files will be copied' : 'Already exists (will skip)'}
+                      </span>
+                    )}
+                  </div>
+                  <p className="break-all type-caption-1 text-tertiary">
+                    {item.sourcePath} → {item.destPath}
+                  </p>
+                </div>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              className="rounded-pill bg-key px-4 py-1.5 type-subhead-emphasized text-white disabled:opacity-40"
+              disabled={copying || selected.size === 0}
+              onClick={() => void runCopy()}
+            >
+              {copying ? 'Copying…' : 'Copy Selected'}
+            </button>
+            {error && <span role="alert" className="type-footnote text-destructive">{error}</span>}
+          </div>
+        </>
+      )}
       {result && (
-        <div className="mt-3 border-t border-quinary pt-3">
+        <div role="status" className="mt-3 border-t border-quinary pt-3">
           <p className="type-caption-1 text-secondary">
             Result: {result.summary.copied} copied, {result.summary.skippedExisting} skipped, {result.summary.partial} partial,{' '}
             {result.summary.missing} missing, {result.summary.failed} failed
@@ -189,7 +215,7 @@ function MigrationCard() {
           </ul>
         </div>
       )}
-      {preview.excluded.length > 0 && (
+      {preview?.available && preview.excluded.length > 0 && (
         <div className="mt-3 border-t border-quinary pt-3">
           <h3 className="type-caption-1 font-medium text-secondary">Excluded (never copied)</h3>
           <ul className="mt-1.5 flex flex-col gap-1">
@@ -310,7 +336,7 @@ export default function SettingsPage() {
           <p className="py-10 text-center type-body text-secondary">No settings match “{query.trim()}”</p>
         )}
 
-        {!q && <MigrationCard />}
+        <MigrationCard hidden={!!q} />
 
         {!q && (
           <footer className="mt-6 mb-2 text-center type-caption-1 leading-[18px] text-secondary">

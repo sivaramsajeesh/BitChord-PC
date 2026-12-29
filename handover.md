@@ -15,7 +15,7 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) | Personal fork, `origin/stability`. [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) is upstream. Original base was upstream v1.12 at `8d66c75`. |
 | [First prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Tag `v1.12.0-stability.1` at `2833aa9`. Packaged `81a0cd7` with the initial fixes from `281097c`. The release tag differed from the packaged source only in workflow code. |
 | [Second prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) | Tag `v1.12.0-stability.2` and all five package checkouts point to `49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44`. Embedded version `1.12.0-stability.2-ci.49e1a6b`. |
-| Documentation baseline | Clean `stability` tracking `origin/stability` at `49e1a6b` before this edit. No outstanding integration edits. The tag still contains the earlier handoff. Follow the branch for current documents. |
+| Documentation baseline | `stability` was at `853c6b9` (docs refresh on top of `49e1a6b`), followed by this local wrap-up commit (`SettingsPage.tsx`, `SettingsPage.test.tsx`, `desktop/src/migration.test.ts`, `agent.md`, `handover.md`, `todo.md`; not pushed). Both published tags (`v1.12.0-stability.1` at `2833aa9` and `v1.12.0-stability.2` at `49e1a6b`) remain immutable. |
 
 ### Commit map
 
@@ -183,7 +183,7 @@ Outputs include `desktop/out`, `desktop/renderer` and `desktop/release`. For an 
 | **Total** | **641 passed in 102 files, 0 failed, 0 skipped**. The extension is typechecked. It has no separate Vitest suite in this count. |
 | Build | Fork renderer, Electron main and preload built locally. Unpacked Linux packaging and archive verification passed. The Windows CI job checked the native module. See section 7 for the five release packages. |
 
-The documentation refresh reran the 22 desktop identity, path and migration tests and the four Settings and Downloads page tests. These **26 passes are a subset** of the release suite. The page tests do not cover every migration control. No application or workflow code changed in the refresh.
+The documentation refresh after `49e1a6b` reran the 22 desktop identity, path and migration tests and the four Settings and Downloads page tests. The subsequent local wrap-up commit on top of `853c6b9` added 12 `MigrationCard` UI tests (`app/src/pages/SettingsPage.test.tsx`, 13/13 passing with non-fatal React `act(...)` stderr warnings) and 2 empty `models/` regression tests (`desktop/src/migration.test.ts`, 17/17 passing), plus `MigrationCard` hardening in `app/src/pages/SettingsPage.tsx`. Automated offline verification (Node v24.24.0, pnpm 11.25.0): `pnpm typecheck` exited 0 across all 4 workspaces (`shared`, `desktop`, `app`, `extension`); Vitest passed **102/102 files, 655/655 tests, 0 failed, 0 skipped** (`app` 82/82, 527/527; `desktop` 19/19, 124/124; `shared` 1/1, 4/4); `pnpm-lock.yaml` and `git diff --check` clean. Minor non-blocking follow-ups: brief empty checklist during post-copy refresh and raw `item.id` in `MigrationCard` result rows (`SettingsPage.tsx`), stale `Music/BitChord/config` comments in `desktop/src/appPaths.ts`, and pre-existing upstream colophon links in `SettingsPage.tsx` / `VersionNotesDialog.tsx`. These are automated offline checks only; disposable-profile E2E migration, coexistence, and native three-OS/device checks remain open.
 
 ### Reproduction evidence
 
@@ -245,6 +245,6 @@ Use the manifest from the same release as the selected installer. In a clean Lin
 
 ## 8. Resumption record
 
-Start with [the migration UI test plan](todo.md#1-validate-migration-and-installation). Use a temporary profile and mock the migration API. Capture the exact failure before changing production behavior. No release or signing operation is needed for this task.
+`MigrationCard` UI tests and empty `models/` coverage are complete locally on top of `853c6b9` (655/655 offline tests passing; not pushed or released). Resume with the remaining [§1 disposable-profile E2E and native OS checks](todo.md#1-validate-migration-and-installation), [§2 reliability risks](todo.md#2-exercise-remaining-reliability-risks), and [§3 CI follow-ups](todo.md#3-prepare-a-repeatable-build). Keep both public prereleases (`2833aa9` and `49e1a6b`) intact.
 
 The handover is repository-based. Neither a running agent session nor credentials were transferred. Both tools worked in separate checkouts. Fetch the current branch and compare source trees before integrating any outstanding local work. The earlier patches and source archives predate the public commit IDs.
