@@ -22,6 +22,7 @@ import {
   getAudio,
   getPlayhead,
   isApplyingPrefetch,
+  isRemote,
   onUserSeek,
   prefetchRestoredTrack,
   restoreLastPlayback,
@@ -155,6 +156,7 @@ function capturePlaybackSnapshot(
   authSettled: boolean,
   recentLocalIds: readonly string[],
 ): SavedPlayback | null {
+  if (isRemote()) return null;
   const { queue, index, nowPlaying } = usePlayer.getState();
   const track = trackFromNowPlaying();
   if (!nowPlaying || !track) return null;
@@ -312,6 +314,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
 
     const unsub = usePlayer.subscribe((state, prev) => {
       bindAudioSeek();
+      if (isRemote()) return;
       if (isApplyingPrefetch()) {
         if (state.nowPlaying && !userInteractedRef.current) restoredVideoRef.current = state.nowPlaying.videoId;
         return;
@@ -320,7 +323,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       if (
         prev.nowPlaying &&
         state.nowPlaying?.videoId !== prev.nowPlaying.videoId &&
-        (userInteractedRef.current || state.status === 'playing' || state.status === 'loading')
+        (userInteractedRef.current || state.status === 'playing' || state.status === 'loading' || state.status === 'buffering')
       ) {
         recentLocalIdsRef.current = appendRecentIds(recentLocalIdsRef.current, [
           prev.nowPlaying.videoId,
@@ -330,6 +333,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       if (
         state.status === 'playing' ||
         state.status === 'loading' ||
+        state.status === 'buffering' ||
         state.deck !== prev.deck ||
         (state.nowPlaying && state.nowPlaying.videoId !== restoredVideoRef.current)
       ) {
@@ -689,6 +693,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
     };
 
     const syncFromYouTube = async (isInitial: boolean) => {
+      if (isRemote()) return;
       const now = Date.now();
       if (!isInitial && now - lastYtSyncAtRef.current < RESYNC_MIN_INTERVAL_MS) return;
       lastYtSyncAtRef.current = now;
@@ -702,12 +707,12 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
           return null;
         }),
       ]);
-      if (cancelled) return;
+      if (cancelled || isRemote()) return;
       if (localSaved && !localSavedRef.current) localSavedRef.current = localSaved;
 
       const latestSaved = localSavedRef.current ?? localSaved;
       const player = usePlayer.getState();
-      const activelyPlaying = player.status === 'playing' || player.status === 'loading';
+      const activelyPlaying = player.status === 'playing' || player.status === 'loading' || player.status === 'buffering';
       const currentVideoId = player.nowPlaying?.videoId ?? null;
       const runInitial = isInitial || syncedKeyRef.current !== key;
 

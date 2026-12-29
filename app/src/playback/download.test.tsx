@@ -17,6 +17,7 @@ const mockDesktopSaveLyrics = vi.fn();
 const mockDesktopSaveAnimatedArt = vi.fn();
 const mockDesktopFindAnimatedArt = vi.fn();
 const mockDesktopExists = vi.fn().mockResolvedValue(true);
+const mockDesktopList = vi.fn();
 const mockDesktopRemove = vi.fn().mockResolvedValue(true);
 const mockDesktopReveal = vi.fn();
 const mockFetchTrackAudio = vi.fn();
@@ -36,6 +37,7 @@ vi.mock('@/desktop', () => ({
       saveAnimatedArt: (...args: unknown[]) => mockDesktopSaveAnimatedArt(...args),
       findAnimatedArt: (...args: unknown[]) => mockDesktopFindAnimatedArt(...args),
       exists: (...args: unknown[]) => mockDesktopExists(...args),
+      list: () => mockDesktopList(),
       remove: (...args: unknown[]) => mockDesktopRemove(...args),
       reveal: (...args: unknown[]) => mockDesktopReveal(...args),
     },
@@ -124,6 +126,9 @@ import {
   downloadTrack,
   probeAudioExtension,
   removeAlbumDownloads,
+  removeDownloadsByIds,
+  syncDownloadsWithDisk,
+  verifyDownloadedTrack,
   setDownloadSettings,
   useDownloadSettings,
   useDownloads,
@@ -238,6 +243,7 @@ beforeEach(() => {
   mockDesktopSaveAnimatedArt.mockReset();
   mockDesktopFindAnimatedArt.mockReset();
   mockDesktopFindAnimatedArt.mockResolvedValue(null);
+  mockDesktopList.mockReset();
   mockDesktopExists.mockResolvedValue(true);
   mockDesktopRemove.mockResolvedValue(true);
   mockDesktopReveal.mockReset();
@@ -253,7 +259,7 @@ beforeEach(() => {
   mockDesktopSave.mockImplementation(async (name: string, ext: string) => `C:\\Music\\BitChord\\songs\\${name}.${ext}`);
   mockDesktopSaveLyrics.mockImplementation(async (name: string, ext: string) => `C:\\Music\\BitChord\\lyrics\\${name}.${ext}`);
   mockDesktopSaveAnimatedArt.mockImplementation(async (name: string, ext: string) => `C:\\Music\\BitChord\\thumbnails\\${name}.${ext}`);
-  useDownloads.setState({ active: {}, downloaded: {}, failed: {}, collections: {} });
+  useDownloads.setState({ active: {}, downloaded: {}, failed: {}, meta: {}, collections: {} });
 });
 
 afterEach(() => {
@@ -745,4 +751,100 @@ describe('TrackMenu download UI lifecycle', () => {
       downloadAnimatedArt: true,
     });
   });
+});
+
+describe('download index consistency', () => {
+  it('keeps failed removals and their metadata when a batch partially succeeds', async () => {
+    const entry = { track, ext: 'mp3', sizeBytes: 1, downloadedAt: 12 };
+    useDownloads.setState({
+      downloaded: { a: 'a.mp3', b: 'b.mp3', c: 'c.mp3' },
+      meta: { a: entry, b: entry, c: entry },
+    });
+    mockDesktopRemove.mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('busy'));
+    await removeDownloadsByIds(['a', 'b', 'c', 'a'], 'Removed all');
+    expect(mockDesktopRemove).toHaveBeenCalledTimes(3);
+    expect(useDownloads.getState().downloaded).toEqual({ b: 'b.mp3', c: 'c.mp3' });
+    expect(useDownloads.getState().meta).toEqual({ b: entry, c: entry });
+    expect(JSON.parse(localStorage.getItem('bitchord:downloaded-tracks')!)).toEqual({ b: 'b.mp3', c: 'c.mp3' });
+    expect(mockToast).not.toHaveBeenCalledWith('Removed all');
+    expect(mockToast).toHaveBeenCalledWith(expect.stringContaining('2'));
+  });
+
+  it('does not remove a replacement file on a delayed negative existence check', async () => {
+    useDownloads.setState({ downloaded: { a: 'old.mp3' } });
+    mockDesktopExists.mockResolvedValueOnce(false);
+    const checking = verifyDownloadedTrack('a');
+    useDownloads.setState({ downloaded: { a: 'new.mp3' } });
+    await checking;
+    expect(useDownloads.getState().downloaded.a).toBe('new.mp3');
+  });
+
+  it('keeps a new path if an older removal completes late', async () => {
+    useDownloads.setState({ downloaded: { a: 'old.mp3' } });
+    const deleting = removeDownloadsByIds(['a']);
+    useDownloads.setState({ downloaded: { a: 'new.mp3' } });
+    await deleting;
+    expect(useDownloads.getState().downloaded.a).toBe('new.mp3');
+  });
+
+  it('ignores a stale response when a newer scan has started', async () => {
+    useDownloads.setState({ downloaded: { a: 'saved.mp3' } });
+    mockDesktopList.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('offline'));
+    await Promise.all([syncDownloadsWithDisk(), syncDownloadsWithDisk()]);
+    expect(useDownloads.getState().downloaded.a).toBe('saved.mp3');
+  });
+
+  it('ignores an empty scan that predates a completed download', async () => {
+    mockDesktopList.mockResolvedValueOnce([]);
+    const scanning = syncDownloadsWithDisk();
+    useDownloads.setState({ downloaded: { a: 'new.mp3' } });
+    await scanning;
+    expect(useDownloads.getState().downloaded.a).toBe('new.mp3');
+  });
+
+  it('keeps the index on a failed scan and clears it on a confirmed empty scan', async () => {
+    useDownloads.setState({ downloaded: { a: 'track.mp3' } });
+    mockDesktopList.mockRejectedValueOnce(new Error('permission denied')).mockResolvedValueOnce([]);
+    await syncDownloadsWithDisk();
+    expect(useDownloads.getState().downloaded.a).toBe('track.mp3');
+    expect(mockToast).toHaveBeenCalledOnce();
+    await syncDownloadsWithDisk();
+    expect(useDownloads.getState().downloaded).toEqual({});
+  });
+});
+
+describe('library metadata reconciliation', () => {
+  const file = {
+    path: 'Song.mp3', fileName: 'Song.mp3', stem: 'Song', ext: 'mp3', sizeBytes: 10, mtimeMs: 100,
+    artist: 'Corrected', album: 'Edited', title: 'Song', durationSec: 5,
+  };
+
+  it('refreshes edited disk artist tags without retaining unrelated IDs', async () => {
+    const id = 'disk:Song.mp3';
+    useDownloads.setState({
+      downloaded: { [id]: file.path },
+      meta: { [id]: { track: { ...track, videoId: id }, sizeBytes: 5, ext: 'mp3', downloadedAt: 50 } },
+    });
+    mockDesktopList.mockResolvedValueOnce([file]);
+    await syncDownloadsWithDisk();
+    expect(useDownloads.getState().meta[id]).toMatchObject({
+      downloadedAt: 50,
+      track: { artists: [{ name: 'Corrected', id: null }], album: { name: 'Edited', id: null } },
+    });
+  });
+
+  it('keeps the linked video ID if a duplicate disk entry exists for the same path', async () => {
+    useDownloads.setState({ downloaded: { [track.videoId]: file.path, 'disk:Song.mp3': file.path }, meta: {} });
+    mockDesktopList.mockResolvedValueOnce([file]);
+    await syncDownloadsWithDisk();
+    expect(useDownloads.getState().downloaded).toEqual({ [track.videoId]: file.path });
+  });
+});
+
+it('keeps saved entries and gives retry guidance when a scan cannot stabilize', async () => {
+  useDownloads.setState({ downloaded: { a: 'saved.mp3' } });
+  mockDesktopList.mockRejectedValueOnce(new Error('Remote call failed: Library changed during refresh.'));
+  await syncDownloadsWithDisk();
+  expect(useDownloads.getState().downloaded).toEqual({ a: 'saved.mp3' });
+  expect(mockToast).toHaveBeenCalledWith(expect.stringContaining('Refresh again'));
 });

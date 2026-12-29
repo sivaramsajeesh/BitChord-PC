@@ -14,6 +14,9 @@ export interface EmbeddedCover {
 }
 
 const MAX_METADATA_CHUNK = 16 * 1024 * 1024;
+// Bound work for malformed files containing huge runs of tiny blocks or text tags.
+const MAX_BLOCKS = 4096;
+const MAX_TEXT_BYTES = 16 * 1024;
 const EMPTY_TAGS: MediaFileTags = { title: null, artist: null, album: null, durationSec: 0, hasCover: false };
 
 async function readRange(handle: FileHandle, offset: number, length: number): Promise<Buffer> {
@@ -36,10 +39,14 @@ function parseVorbisComment(payload: Buffer): { title: string | null; artist: st
   const count = payload.readUInt32LE(pos);
   pos += 4;
 
-  for (let i = 0; i < count && pos + 4 <= payload.byteLength; i++) {
+  for (let i = 0; i < Math.min(count, MAX_BLOCKS) && pos + 4 <= payload.byteLength; i++) {
     const len = payload.readUInt32LE(pos);
     pos += 4;
     if (pos + len > payload.byteLength) break;
+    if (len > MAX_TEXT_BYTES) {
+      pos += len;
+      continue;
+    }
     const raw = payload.toString('utf8', pos, pos + len);
     pos += len;
     const eq = raw.indexOf('=');
@@ -71,12 +78,12 @@ function parseFlacPicture(payload: Buffer): EmbeddedCover | null {
   return { bytes: payload.subarray(pos, pos + dataLen), mime };
 }
 
-async function readFlac(handle: FileHandle, wantCover: boolean): Promise<{ tags: MediaFileTags; cover: EmbeddedCover | null }> {
+async function readFlac(handle: FileHandle, fileSize: number, wantCover: boolean): Promise<{ tags: MediaFileTags; cover: EmbeddedCover | null }> {
   const tags: MediaFileTags = { ...EMPTY_TAGS };
   let cover: EmbeddedCover | null = null;
   let pos = 4;
 
-  for (;;) {
+  for (let block = 0; block < MAX_BLOCKS; block++) {
     const hdr = await readRange(handle, pos, 4);
     if (hdr.byteLength < 4) break;
     const last = (hdr[0]! & 0x80) !== 0;
@@ -84,7 +91,7 @@ async function readFlac(handle: FileHandle, wantCover: boolean): Promise<{ tags:
     const len = (hdr[1]! << 16) | (hdr[2]! << 8) | hdr[3]!;
     pos += 4;
 
-    if (len > MAX_METADATA_CHUNK) break;
+    if (len > MAX_METADATA_CHUNK || pos + len > fileSize) break;
     if (type === 0 && len >= 18) {
       const si = await readRange(handle, pos, 18);
       if (si.byteLength >= 18) {
@@ -125,7 +132,7 @@ interface BoxSpan {
 function scanChildBoxes(buf: Buffer, start: number, end: number): BoxSpan[] {
   const out: BoxSpan[] = [];
   let pos = start;
-  while (pos + 8 <= end) {
+  while (out.length < MAX_BLOCKS && pos + 8 <= end) {
     let size = buf.readUInt32BE(pos);
     const type = buf.toString('latin1', pos + 4, pos + 8);
     let header = 8;
@@ -147,7 +154,7 @@ function scanChildBoxes(buf: Buffer, start: number, end: number): BoxSpan[] {
 
 async function findTopLevelBox(handle: FileHandle, fileSize: number, targetType: string): Promise<BoxSpan | null> {
   let pos = 0;
-  while (pos + 8 <= fileSize) {
+  for (let block = 0; block < MAX_BLOCKS && pos + 8 <= fileSize; block++) {
     const hdr = await readRange(handle, pos, 16);
     if (hdr.byteLength < 8) break;
     let size = hdr.readUInt32BE(0);
@@ -224,7 +231,7 @@ async function readMp4(
       continue;
     }
 
-    if (typeFlag === 1 || typeFlag === 0) {
+    if (payload.byteLength <= MAX_TEXT_BYTES && (typeFlag === 1 || typeFlag === 0)) {
       const value = payload.toString('utf8').replace(/\0+$/, '').trim();
       if (!value) continue;
       if (item.type === '©nam' && !tags.title) tags.title = value;
@@ -247,7 +254,7 @@ async function inspectFile(
     if (head.byteLength < 8) return { tags: { ...EMPTY_TAGS }, cover: null };
 
     if (head.subarray(0, 4).toString('ascii') === 'fLaC') {
-      return await readFlac(handle, wantCover);
+      return await readFlac(handle, stats.size, wantCover);
     }
     if (head.subarray(4, 8).toString('ascii') === 'ftyp') {
       return await readMp4(handle, stats.size, wantCover);

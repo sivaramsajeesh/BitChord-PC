@@ -2643,10 +2643,16 @@ export const connectPlayer = {
     source: QueueSource;
   }): void {
     const before = usePlayer.getState();
-    const sameQueue =
-      before.queue.length === view.queue.length && before.queue.every((e, i) => e.track.videoId === view.queue[i]?.videoId);
+    const entries = view.queue.map((track, i) => {
+      const old = before.queue[i];
+      if (!old || old.track.videoId !== track.videoId || old.source?.title !== view.source.title) {
+        return asEntry(track, 'context', view.source);
+      }
+      return JSON.stringify(old.track) === JSON.stringify(track) ? old : { ...old, track };
+    });
+    const sameQueue = entries.length === before.queue.length && entries.every((entry, i) => entry === before.queue[i]);
     usePlayer.setState({
-      queue: sameQueue ? before.queue : view.queue.map((t) => asEntry(t, 'context', view.source)),
+      queue: sameQueue ? before.queue : entries,
       index: view.index,
       nowPlaying: before.nowPlaying?.videoId === view.nowPlaying?.videoId && view.nowPlaying && before.nowPlaying
         ? { ...before.nowPlaying, ...view.nowPlaying }

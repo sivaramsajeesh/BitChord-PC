@@ -12,6 +12,7 @@ import {
   type Load,
   type LyricsAnswer,
   type WireLyricLine,
+  type Queue,
   type Repeat,
   type SessionMessage,
   type State,
@@ -67,6 +68,8 @@ let lastLoadFrom: { id: string; at: number; phoneYielded: boolean } | null = nul
 const connectedAt = new Map<string, number>();
 /** Where the last Queue published starts in the local queue. */
 let windowStart = 0;
+let pendingTransfer: { id: string } | null = null;
+let controlTimer: ReturnType<typeof setTimeout> | undefined;
 
 function syncConnectedTimestamps(snapshot: ConnectSnapshot) {
   const now = Date.now();
@@ -139,13 +142,32 @@ export function deviceOf(id: string | null): ConnectDevice | null {
 export function positionMsOf(device: ConnectDevice | null): number {
   const s = device?.state;
   if (!s) return 0;
-  if (!s.playing || s.buffering) return s.positionMs;
-  const ran = (Date.now() - device.stateAt) * (s.rate ?? 1);
-  return s.durationMs > 0 ? Math.min(s.positionMs + ran, s.durationMs) : s.positionMs + ran;
+  const elapsed = s.playing && !s.buffering && !s.ended ? Math.max(0, Date.now() - device.stateAt) : 0;
+  const position = Math.max(0, s.positionMs + elapsed * (s.rate ?? 1));
+  const duration = s.durationMs > 0 ? s.durationMs : s.track?.durationMs;
+  return duration && duration > 0 ? Math.min(position, duration) : position;
 }
 
-function send(id: string, message: SessionMessage) {
-  return desktop?.connect?.send(id, message) ?? Promise.resolve(false);
+async function send(id: string, message: SessionMessage): Promise<boolean> {
+  try {
+    return (await desktop?.connect?.send(id, message)) ?? false;
+  } catch {
+    return false;
+  }
+}
+
+// State and queue travel separately. Never apply a playhead to a different song.
+function playbackQueue(device: ConnectDevice) {
+  const { queue, state } = device;
+  const track = state?.track;
+  if (!track || queue?.tracks[queue.index]?.id === track.id) return queue;
+  if (queue) {
+    const index = queue.tracks.findIndex((t) => t.id === track.id);
+    if (index >= 0 && !queue.tracks.slice(index + 1).some((t) => t.id === track.id)) {
+      return { ...queue, index };
+    }
+  }
+  return { tracks: [track], index: 0 };
 }
 
 const connected = () => useConnect.getState().snapshot?.devices.filter((d) => d.connected) ?? [];
@@ -157,6 +179,7 @@ export async function transferTo(id: string) {
   const { queue, index, status, repeat } = usePlayer.getState();
   const device = deviceOf(id);
   if (!device?.connected) return;
+  pendingTransfer = null;
   if (index < 0 || !queue[index]) {
     // Nothing here to send: stop any pending local load/prefetch and become its remote.
     connectPlayer.pause();
@@ -174,7 +197,12 @@ export async function transferTo(id: string) {
     playing: status === 'playing' || status === 'loading' || status === 'buffering',
     repeat,
   };
-  if (!(await send(id, load))) return toast(`Couldn’t reach ${device.name}`);
+  const request = { id };
+  pendingTransfer = request;
+  const sent = await send(id, load);
+  if (pendingTransfer !== request) return;
+  pendingTransfer = null;
+  if (!sent || !deviceOf(id)?.connected) return toast(`Couldn’t reach ${device.name}`);
   connectPlayer.pause();
   servingFor = null;
   lastLoadFrom = null;
@@ -182,6 +210,8 @@ export async function transferTo(id: string) {
 }
 
 /** This computer's own settings while it mirrors a phone, to put back after. */
+type LocalPlayback = Pick<ReturnType<typeof usePlayer.getState>, 'queue' | 'index' | 'nowPlaying' | 'status' | 'error'>;
+let localPlayback: LocalPlayback | null = null;
 let localSettings: { volume: number; muted: boolean; repeat: Repeat; shuffle: boolean } | null = null;
 /** Last non-zero phone volume remembered while desktop has muted the remote phone via volume=0. */
 let remoteUnmutedVolume: number | null = null;
@@ -189,11 +219,23 @@ let remoteUnmutedVolume: number | null = null;
 function enterRemote(id: string) {
   remoteUnmutedVolume = null;
   if (!useConnect.getState().remote) {
-    const { volume, muted, repeat, shuffle } = usePlayer.getState();
+    const { volume, muted, repeat, shuffle, queue, index, nowPlaying, status, error } = usePlayer.getState();
+    localPlayback = { queue, index, nowPlaying, status, error };
     localSettings = { volume, muted, repeat, shuffle };
   }
   useConnect.setState({ remote: id });
   mirror(id);
+}
+
+// A rejected transfer or a phone-only track leaves the paused desktop deck intact.
+function exitRemote(restorePlayback: boolean) {
+  pendingTransfer = null;
+  remoteUnmutedVolume = null;
+  useConnect.setState({ remote: null });
+  if (localSettings) connectPlayer.restoreSettings(localSettings);
+  if (restorePlayback && localPlayback) usePlayer.setState(localPlayback);
+  localSettings = null;
+  localPlayback = null;
 }
 
 /**
@@ -205,13 +247,10 @@ function leaveRemote(play: boolean) {
   const id = useConnect.getState().remote;
   if (!id) return;
   const device = deviceOf(id);
-  remoteUnmutedVolume = null;
-  useConnect.setState({ remote: null });
-  if (localSettings) connectPlayer.restoreSettings(localSettings);
-  localSettings = null;
-  const queue = device?.queue;
-  if (!device || !queue || !queue.tracks[queue.index]) return;
+  const queue = device && playbackQueue(device);
+  if (!device || !queue || !queue.tracks[queue.index]) return exitRemote(true);
   const { tracks, index } = portable(queue.tracks, queue.index);
+  exitRemote(index < 0);
   if (index < 0) {
     if (play) toast('That track can’t play on this computer');
     return;
@@ -224,9 +263,9 @@ function mirror(id: string) {
   const device = deviceOf(id);
   if (!device || useConnect.getState().remote !== id) return;
   const state = device.state;
-  const queue = device.queue;
-  const tracks = queue?.tracks.map(toTrack) ?? (state?.track ? [toTrack(state.track)] : []);
-  const index = queue ? queue.index : tracks.length ? 0 : -1;
+  const queue = playbackQueue(device);
+  const tracks = queue?.tracks.map(toTrack) ?? [];
+  const index = queue && tracks[queue.index] ? queue.index : -1;
   const track = state?.track;
   const reportedVolume = state?.volume ?? 1;
   if (reportedVolume > 0 && remoteUnmutedVolume !== null) remoteUnmutedVolume = null;
@@ -245,7 +284,7 @@ function mirror(id: string) {
           stream: null,
         }
       : null,
-    status: !state ? 'paused' : state.buffering ? 'buffering' : state.playing ? 'playing' : 'paused',
+    status: !state || state.ended ? 'paused' : state.buffering ? 'buffering' : state.playing ? 'playing' : 'paused',
     volume: remoteMuted ? remoteUnmutedVolume! : reportedVolume,
     muted: remoteMuted,
     repeat: state?.repeat ?? 'off',
@@ -259,7 +298,8 @@ export function takeBack() {
   const id = useConnect.getState().remote;
   if (!id) return;
   void send(id, { t: 'release', stop: true });
-  leaveRemote(deviceOf(id)?.state?.playing ?? true);
+  const state = deviceOf(id)?.state;
+  leaveRemote(!state?.ended && (state?.playing ?? true));
 }
 
 /** A Control to the phone this computer is the remote of. */
@@ -283,11 +323,8 @@ function onLoad(from: string, load: Load) {
     void send(from, { t: 'error', code: 'unplayable' });
     return;
   }
-  if (useConnect.getState().remote) {
-    useConnect.setState({ remote: null });
-    if (localSettings) connectPlayer.restoreSettings(localSettings);
-    localSettings = null;
-  }
+  if (useConnect.getState().remote) exitRemote(false);
+  pendingTransfer = null;
   servingFor = from;
   lastLoadFrom = { id: from, at: Date.now(), phoneYielded: false };
   if (load.repeat) usePlayer.setState({ repeat: load.repeat });
@@ -301,7 +338,7 @@ function onControl(message: Control) {
   const player = usePlayer.getState();
   switch (message.action) {
     case 'play':
-      if (player.status !== 'playing') player.togglePlay();
+      if (player.status === 'paused' || player.status === 'error') player.togglePlay();
       break;
     case 'pause':
     case 'stop':
@@ -317,6 +354,7 @@ function onControl(message: Control) {
       player.previous();
       break;
     case 'jump': {
+      if (!message.id) return;
       const wanted = message.index !== undefined ? windowStart + message.index : -1;
       const at =
         player.queue[wanted]?.track.videoId === message.id ? wanted : player.queue.findIndex((e) => e.track.videoId === message.id);
@@ -338,7 +376,8 @@ function onControl(message: Control) {
       break;
   }
   // Soon after, so a seek lands on the other bar at once; the 250 ms check catches a slow one.
-  setTimeout(() => publish(true), 80);
+  clearTimeout(controlTimer);
+  controlTimer = setTimeout(() => publish(true), 80);
 }
 
 /** The phone's queue changed while this computer plays it: what comes next follows. */
@@ -354,11 +393,30 @@ function onQueue(from: string, tracks: ConnectTrack[], index: number) {
 
 // ---- Publishing this computer's playback ---------------------------------------------------
 
-let lastSent: State | null = null;
-let lastSentAt = 0;
-let lastQueueKey = '';
 let lastQueueRef: unknown = null;
 let lastQueueIndex = -1;
+let lastQueue: Queue | null = null;
+let lastQueueKey = '';
+// Cache only idempotent frames. Late IPC failures must not invalidate a newer send.
+type Delivery = {
+  state?: { frame: State; at: number; key: string };
+  queue?: { frame: Queue };
+};
+const deliveries = new Map<string, Delivery>();
+
+function publishState(id: string, peer: Delivery, frame: State, key: string, now: number, force: boolean) {
+  const prev = peer.state;
+  if (!force && prev && prev.key === key && now >= prev.at && now - prev.at < 15_000) {
+    const { playing, buffering, positionMs, rate } = prev.frame;
+    const expected = positionMs + (playing && !buffering ? (now - prev.at) * (rate ?? 1) : 0);
+    if (Math.abs(expected - frame.positionMs) <= DRIFT_MS) return;
+  }
+  const attempt = { frame, key, at: now };
+  peer.state = attempt;
+  void send(id, frame).then((ok) => {
+    if (!ok && peer.state === attempt) delete peer.state;
+  });
+}
 
 function snapshotState(): State {
   const { nowPlaying, status, volume, muted, repeat, shuffle } = usePlayer.getState();
@@ -397,34 +455,36 @@ function publish(force = false) {
   if (!peers.length) return;
   const now = Date.now();
   const state = snapshotState();
-  const prev = lastSent;
-  const expected = prev ? (prev.playing && !prev.buffering ? prev.positionMs + (now - lastSentAt) * (prev.rate ?? 1) : prev.positionMs) : 0;
-  const same =
-    prev &&
-    JSON.stringify({ ...prev, positionMs: 0 }) === JSON.stringify({ ...state, positionMs: 0 }) &&
-    Math.abs(expected - state.positionMs) <= DRIFT_MS &&
-    now - lastSentAt < 15_000;
-  if (force || !same) {
-    lastSent = state;
-    lastSentAt = now;
-    for (const peer of peers) void send(peer.id, state);
+  const stateKey = JSON.stringify({ ...state, positionMs: 0 });
+  for (const { id } of peers) {
+    const peer = deliveries.get(id) ?? {};
+    deliveries.set(id, peer);
+    publishState(id, peer, state, stateKey, now, force);
   }
   if (useConnect.getState().remote) return;
   const { queue, index } = usePlayer.getState();
-  if (index < 0) return;
-  // Checked four times a second for the playhead; the queue only needs work when it moved.
-  if (!force && queue === lastQueueRef && index === lastQueueIndex) return;
-  lastQueueRef = queue;
-  lastQueueIndex = index;
-  const window = windowOf(
-    queue.map((e) => e.track),
-    index,
-  );
-  const key = window.tracks.map((t) => t.id).join(',') + `@${window.index}`;
-  if (key !== lastQueueKey || force) {
-    lastQueueKey = key;
+  if (queue !== lastQueueRef || index !== lastQueueIndex) {
+    lastQueueRef = queue;
+    lastQueueIndex = index;
     windowStart = Math.max(0, index - QUEUE_BEHIND);
-    for (const peer of peers) void send(peer.id, { t: 'queue', tracks: window.tracks, index: window.index });
+    const window = queue[index]
+      ? { tracks: queue.slice(windowStart, index + QUEUE_AHEAD + 1).map((e) => fromTrack(e.track)), index: index - windowStart }
+      : { tracks: [], index: -1 };
+    const key = JSON.stringify(window);
+    if (key !== lastQueueKey) {
+      lastQueueKey = key;
+      lastQueue = { t: 'queue', ...window };
+    }
+  }
+  if (!lastQueue) return;
+  for (const { id } of peers) {
+    const peer = deliveries.get(id)!;
+    if (!force && peer.queue?.frame === lastQueue) continue;
+    const attempt = { frame: lastQueue };
+    peer.queue = attempt;
+    void send(id, lastQueue).then((ok) => {
+      if (!ok && peer.queue === attempt) delete peer.queue;
+    });
   }
 }
 
@@ -457,6 +517,8 @@ export const hasAddon = (url: string) => !!duplicateOf(url);
 function onEvent(event: ConnectEvent) {
   if (event.kind === 'snapshot') {
     const joined = syncConnectedTimestamps(event.snapshot);
+    for (const id of deliveries.keys()) if (!connectedAt.has(id)) deliveries.delete(id);
+    if (pendingTransfer && !connectedAt.has(pendingTransfer.id)) pendingTransfer = null;
     const remote = useConnect.getState().remote;
     // The phone this computer was the remote of left the network: the music
     // stays where it was, and this computer stops pretending to drive it.
@@ -532,11 +594,9 @@ function onEvent(event: ConnectEvent) {
       void ensureAddonsLoaded().then(() => send(from, { t: 'addons', addons: localAddons() }));
       return;
     case 'error':
-      if (message.code === 'unplayable' && useConnect.getState().remote === from) {
-        remoteUnmutedVolume = null;
-        useConnect.setState({ remote: null });
-        if (localSettings) connectPlayer.restoreSettings(localSettings);
-        localSettings = null;
+      if (message.code === 'unplayable' && (useConnect.getState().remote === from || pendingTransfer?.id === from)) {
+        if (pendingTransfer?.id === from) pendingTransfer = null;
+        if (useConnect.getState().remote === from) exitRemote(true);
         toast(`That track can’t play on ${deviceOf(from)?.name ?? 'the phone'}`);
       }
       return;
@@ -620,7 +680,7 @@ export function startConnect(): () => void {
   const timer = setInterval(() => publish(false), PUBLISH_TICK_MS);
   const unsubscribe = usePlayer.subscribe((s, before) => {
     // A track change (an automix or crossfade handing over included) goes out at once, playhead and all.
-    if (s.nowPlaying?.videoId !== before.nowPlaying?.videoId || s.status !== before.status || s.queue !== before.queue) publish(false);
+    if (s.nowPlaying?.videoId !== before.nowPlaying?.videoId || s.status !== before.status || s.queue !== before.queue || s.index !== before.index) publish(false);
     // AutoPlay is one setting across both devices; the phone ignores an echo of its own value.
     if (s.autoplay !== before.autoplay) {
       for (const peer of connected()) void send(peer.id, { t: 'control', action: 'autoplay', autoplay: s.autoplay });
@@ -697,6 +757,13 @@ export function startConnect(): () => void {
     servingFor = null;
     lastLoadFrom = null;
     awaitingInitial = false;
+    pendingTransfer = null;
+    clearTimeout(controlTimer);
+    deliveries.clear();
+    lastQueue = null;
+    lastQueueKey = '';
+    lastQueueRef = null;
+    windowStart = 0;
     connectedAt.clear();
     off();
     offLike();

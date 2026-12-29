@@ -369,6 +369,50 @@ describe('useDesktopPlaybackSync', () => {
     }
   });
 
+  it('keeps a buffering track when focus refreshes YouTube history', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(10_000);
+    const prefetch = vi.spyOn(playerModule, 'prefetchRestoredTrack').mockResolvedValue();
+    try {
+      ytHistoryMock = async () => song;
+      await act(async () => { root.render(createElement(Harness, { tick: 1 })); });
+      expect(usePlayer.getState().nowPlaying?.videoId).toBe(song.videoId);
+      const history = vi.fn(async () => phoneSong);
+      ytHistoryMock = history;
+      now.mockReturnValue(20_000);
+      await act(async () => {
+        usePlayer.setState({ status: 'buffering' });
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(history).toHaveBeenCalled();
+      expect(usePlayer.getState().nowPlaying?.videoId).toBe(song.videoId);
+      expect(usePlayer.getState().status).toBe('buffering');
+    } finally {
+      now.mockRestore();
+      prefetch.mockRestore();
+    }
+  });
+
+  it('does not save a mirrored phone playhead over desktop resume data', async () => {
+    authStatusMock = { state: 'checking' };
+    await act(async () => { root.render(createElement(Harness, { tick: 1 })); });
+    const remote = vi.spyOn(playerModule, 'isRemote').mockReturnValue(true);
+    try {
+      await act(async () => {
+        usePlayer.setState({
+          nowPlaying: {
+            videoId: phoneSong.videoId, title: phoneSong.title, artist: 'Artist',
+            artworkUrl: null, durationSec: 200, streamInfo: null, stream: null,
+          },
+          status: 'playing',
+        });
+        window.dispatchEvent(new Event('pagehide'));
+      });
+      expect(savedSnapshots).toHaveLength(0);
+    } finally {
+      remote.mockRestore();
+    }
+  });
+
   it('syncs taskbar thumbnail button states and routes taskbar actions to player controls', async () => {
     authStatusMock = { state: 'checking' };
     thumbarUpdates.length = 0;

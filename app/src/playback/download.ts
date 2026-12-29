@@ -157,7 +157,7 @@ export async function verifyDownloadedTrack(videoId: string): Promise<void> {
   const savedPath = useDownloads.getState().downloaded[videoId];
   if (!savedPath || !desktop?.downloads?.exists) return;
   const stillThere = await desktop.downloads.exists(savedPath).catch(() => true);
-  if (!stillThere) setDownloadedEntry(videoId, null);
+  if (!stillThere && useDownloads.getState().downloaded[videoId] === savedPath) setDownloadedEntry(videoId, null);
 }
 
 /** Removes multiple downloaded tracks and their lyrics/animated-art sidecars cleanly. */
@@ -167,10 +167,23 @@ export async function removeDownloadsByIds(videoIds: string[], toastMessage?: st
   const targets = uniqueIds.filter((id) => id in current).map((id) => ({ id, path: current[id]! }));
   if (!targets.length) return;
 
+  const remove = desktop?.downloads?.remove;
+  // Browser downloads only have a local index. Desktop removals need confirmation from disk.
+  const removed = new Set<string>();
+  const paths = [...new Set(targets.map(({ path }) => path))];
+  // Each desktop removal can itself need a library scan to identify shared covers.
+  const batchSize = 4;
+  for (let i = 0; i < paths.length; i += batchSize) {
+    await Promise.all(paths.slice(i, i + batchSize).map(async (path) => {
+      if (!desktop?.downloads || (remove && await remove(path).catch(() => false))) removed.add(path);
+    }));
+  }
+
   useDownloads.setState((s) => {
     const downloaded = { ...s.downloaded };
     const meta = { ...s.meta };
-    for (const { id } of targets) {
+    for (const { id, path } of targets) {
+      if (!removed.has(path) || downloaded[id] !== path) continue;
       delete downloaded[id];
       delete meta[id];
     }
@@ -179,11 +192,9 @@ export async function removeDownloadsByIds(videoIds: string[], toastMessage?: st
     return { downloaded, meta };
   });
 
-  const remove = desktop?.downloads?.remove;
-  if (remove) {
-    await Promise.all(targets.map(({ path }) => remove(path).catch(() => false)));
-  }
-  if (toastMessage) toast(toastMessage);
+  const failed = targets.filter(({ path }) => !removed.has(path)).length;
+  if (failed) toast(failed === 1 ? 'Couldn’t remove a download' : `Couldn’t remove ${failed} downloads`);
+  else if (toastMessage) toast(toastMessage);
 }
 
 export async function removeDownloadedTrack(videoId: string): Promise<void> {
@@ -198,16 +209,34 @@ export async function removeAlbumDownloads(albumTitle: string, tracks: Track[]):
   );
 }
 
+let latestScan = 0;
+
 /** Reconciles the Downloads store against actual audio files stored in `Music/BitChord/songs`. */
 export async function syncDownloadsWithDisk(): Promise<void> {
   const list = desktop?.downloads?.list;
   if (!list) return;
-  const files = await list().catch(() => null);
-  if (!files) return;
-
+  const scan = ++latestScan;
   const { downloaded, meta } = useDownloads.getState();
+  let changing = false;
+  const files = await list().catch((error: unknown) => {
+    changing = error instanceof Error && error.message.includes('Library changed during refresh');
+    return null;
+  });
+  // Another scan, save or removal can finish while the main process is reading tags.
+  const current = useDownloads.getState();
+  if (scan !== latestScan || current.downloaded !== downloaded || current.meta !== meta) return;
+  if (!files) {
+    toast(changing
+      ? 'Your library is changing. Refresh again when file changes finish.'
+      : 'Couldn’t refresh downloads. Check access to your Music folder.');
+    return;
+  }
+
   const byPath = new Map<string, string>();
-  for (const [id, path] of Object.entries(downloaded)) byPath.set(path, id);
+  for (const [id, path] of Object.entries(downloaded)) {
+    // A file can be discovered on disk just before its download finishes linking.
+    if (!byPath.has(path) || byPath.get(path)?.startsWith('disk:')) byPath.set(path, id);
+  }
 
   const nextDownloaded: Record<string, string> = {};
   const nextMeta: Record<string, DownloadedTrackMeta> = {};
@@ -220,7 +249,9 @@ export async function syncDownloadsWithDisk(): Promise<void> {
     const nameTitle = splitAt > 0 ? file.stem.slice(splitAt + 3).trim() : file.stem;
     const title = file.title?.trim() || existing?.track?.title || nameTitle || file.stem;
     const artistText = file.artist?.trim() || nameArtist;
-    const artists = existing?.track?.artists?.length
+    const editedArtist = knownId.startsWith('disk:') && file.artist?.trim() &&
+      artistText !== existing?.track?.artists?.map((artist) => artist.name).join(', ');
+    const artists = !editedArtist && existing?.track?.artists?.length
       ? existing.track.artists
       : artistText
         ? artistText
@@ -229,7 +260,8 @@ export async function syncDownloadsWithDisk(): Promise<void> {
             .map((name) => ({ id: null, name }))
         : [];
     const albumName = file.album?.trim() || existing?.track?.album?.name || null;
-    const album = albumName ? { id: existing?.track?.album?.id ?? null, name: albumName } : null;
+    const previousAlbum = existing?.track?.album;
+    const album = albumName ? { id: previousAlbum?.name === albumName ? previousAlbum.id : null, name: albumName } : null;
     const durationSec =
       (file.durationSec && file.durationSec > 0 ? file.durationSec : 0) || existing?.track?.durationSec || 0;
     const thumbnail = file.coverUrl ?? existing?.track?.thumbnail ?? null;

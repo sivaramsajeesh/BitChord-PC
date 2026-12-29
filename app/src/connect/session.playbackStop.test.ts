@@ -107,7 +107,8 @@ vi.mock('@/state/player', () => ({
   },
 }));
 
-const { startConnect, transferTo, useConnect } = await import('./session');
+const { desktop } = await import('@/desktop');
+const { positionMsOf, takeBack, startConnect, transferTo, useConnect } = await import('./session');
 const { usePlayer } = await import('@/state/player');
 
 function makePhoneDevice({ active, playing }: { active: boolean; playing: boolean }): ConnectDevice {
@@ -144,6 +145,7 @@ describe('Connect local/remote exclusivity when starting playback on phone', () 
     sentMessages.length = 0;
     pauseMock.mockClear();
     loadMock.mockClear();
+    connectPlayerLoad.mockClear();
     mirrorMock.mockClear();
     restoreSettingsMock.mockClear();
     fetchRadioMock.mockClear();
@@ -156,6 +158,7 @@ describe('Connect local/remote exclusivity when starting playback on phone', () 
     };
     useConnect.setState({ snapshot: mockSnapshot, remote: null });
     usePlayer.setState({
+      nowPlaying: null,
       queue: [
         {
           entryId: 'e1',
@@ -187,6 +190,7 @@ describe('Connect local/remote exclusivity when starting playback on phone', () 
   afterEach(() => {
     stop?.();
     stop = null;
+    vi.useRealTimers();
     useConnect.setState({ snapshot: null, remote: null });
   });
 
@@ -350,5 +354,124 @@ describe('Connect local/remote exclusivity when starting playback on phone', () 
 
     expect(pauseMock).not.toHaveBeenCalled();
     expect(usePlayer.getState().status).toBe('playing');
+  });
+
+  it('ignores a transfer completion after disconnect and reconnect', async () => {
+    await Promise.resolve();
+    const transfer = transferTo('phone-1');
+    eventListener?.({ kind: 'snapshot', snapshot: { ...mockSnapshot, devices: [] } });
+    eventListener?.({ kind: 'snapshot', snapshot: mockSnapshot });
+    await transfer;
+    expect(useConnect.getState().remote).toBeNull();
+    expect(pauseMock).not.toHaveBeenCalled();
+  });
+
+  it('takes back the reported song when its queue has not arrived', async () => {
+    await transferTo('phone-1');
+    const track = { id: 'bbbbbbbbbbb', title: 'New song' };
+    eventListener?.({ kind: 'message', from: 'phone-1', message: { ...mockSnapshot.devices[0]!.state!, track } });
+    const { queue, index } = usePlayer.getState();
+    expect(queue[index]?.track.videoId).toBe(track.id);
+    takeBack();
+    expect(connectPlayerLoad).toHaveBeenCalledWith(
+      [expect.objectContaining({ videoId: track.id })], 0, 12, false, expect.anything(),
+    );
+  });
+
+  it('updates metadata without changing the queue entry identity', async () => {
+    await transferTo('phone-1');
+    const entry = usePlayer.getState().queue[0]!;
+    const queue = mockSnapshot.devices[0]!.queue!;
+    eventListener?.({ kind: 'message', from: 'phone-1', message: {
+      ...queue, tracks: [{ ...queue.tracks[0]!, title: 'Corrected' }],
+    } });
+    expect(usePlayer.getState().queue[0]).toMatchObject({ entryId: entry.entryId, track: { title: 'Corrected' } });
+  });
+
+  it.each(['loading', 'buffering'] as const)('ignores duplicate play during %s', (status) => {
+    usePlayer.setState({ status });
+    const toggle = vi.spyOn(usePlayer.getState(), 'togglePlay').mockImplementation(() => {});
+    try {
+      eventListener?.({ kind: 'message', from: 'phone-1', message: { t: 'control', action: 'play' } });
+      expect(toggle).not.toHaveBeenCalled();
+    } finally {
+      toggle.mockRestore();
+    }
+  });
+
+  it('does not extrapolate past an ended track or backwards after a clock change', () => {
+    const phone = makePhoneDevice({ active: true, playing: true });
+    phone.stateAt = Date.now() + 5000;
+    expect(positionMsOf(phone)).toBe(12000);
+    phone.stateAt = Date.now() - 5000;
+    phone.state!.ended = true;
+    expect(positionMsOf(phone)).toBe(12000);
+  });
+
+  it('retries failed queue metadata only for the affected phone', async () => {
+    stop?.();
+    vi.useFakeTimers();
+    mockSnapshot.devices.push({ ...mockSnapshot.devices[0]!, id: 'phone-2' });
+    stop = startConnect();
+    await vi.advanceTimersByTimeAsync(0);
+    const send = vi.mocked(desktop!.connect!.send);
+    send.mockClear();
+    send.mockRejectedValueOnce(new Error('IPC unavailable'));
+    const entry = usePlayer.getState().queue[0]!;
+    usePlayer.setState({ queue: [{ ...entry, track: { ...entry.track, title: 'Corrected' } }] });
+    await vi.advanceTimersByTimeAsync(1250);
+    expect(send.mock.calls.filter(([, msg]) => msg.t === 'queue').map(([id]) => id))
+      .toEqual(['phone-1', 'phone-2', 'phone-1']);
+  });
+
+  it('restores the original paused desktop queue when a phone rejects a load', async () => {
+    const original = usePlayer.getState().queue;
+    await transferTo('phone-1');
+    eventListener?.({ kind: 'message', from: 'phone-1', message: { t: 'error', code: 'unplayable' } });
+    expect(useConnect.getState().remote).toBeNull();
+    expect(usePlayer.getState().queue).toBe(original);
+    expect(usePlayer.getState()).toMatchObject({ status: 'paused', index: 0, volume: 0.65 });
+    expect(connectPlayerLoad).not.toHaveBeenCalled();
+  });
+
+  it('recovers a new track at the correct window index on disconnect without autoplay', async () => {
+    const phone = mockSnapshot.devices[0]!;
+    const next = { id: 'bbbbbbbbbbb', title: 'Next' };
+    phone.queue!.tracks.push(next);
+    await transferTo('phone-1');
+    eventListener?.({ kind: 'message', from: 'phone-1', message: { ...phone.state!, track: next, playing: true, buffering: true } });
+    expect(usePlayer.getState().index).toBe(1);
+    eventListener?.({ kind: 'snapshot', snapshot: { ...mockSnapshot, devices: [] } });
+    expect(connectPlayerLoad).toHaveBeenCalledWith(expect.any(Array), 1, 12, false, expect.anything());
+  });
+
+  it('clears the published window after the last local track is removed', async () => {
+    await Promise.resolve();
+    sentMessages.length = 0;
+    usePlayer.setState({ queue: [], index: -1, status: 'idle' });
+    expect(sentMessages).toContainEqual({ id: 'phone-1', message: { t: 'queue', tracks: [], index: -1 } });
+  });
+
+  it('retries a failed state once and ignores a late failure after a newer state succeeds', async () => {
+    stop?.();
+    vi.useFakeTimers();
+    usePlayer.setState({ status: 'paused' });
+    stop = startConnect();
+    await vi.advanceTimersByTimeAsync(0);
+    const send = vi.mocked(desktop!.connect!.send);
+    send.mockClear();
+    send.mockResolvedValueOnce(false);
+    usePlayer.setState({ status: 'buffering' });
+    await vi.advanceTimersByTimeAsync(750);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith('phone-1', expect.objectContaining({ t: 'state', buffering: true }));
+
+    let finish!: (ok: boolean) => void;
+    send.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finish = resolve; }));
+    usePlayer.setState({ status: 'paused' });
+    usePlayer.setState({ status: 'buffering' });
+    finish(false);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(send).toHaveBeenCalledTimes(4);
   });
 });

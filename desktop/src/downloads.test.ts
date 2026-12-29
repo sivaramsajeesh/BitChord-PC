@@ -1,4 +1,5 @@
 import { writeFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mockShowItemInFolder = vi.fn();
 const mockOpenPath = vi.fn().mockResolvedValue('');
 let musicRoot = '';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, readdir: vi.fn(fs.readdir) };
+});
 
 vi.mock('electron', () => ({
   app: {
@@ -17,6 +23,7 @@ vi.mock('electron', () => ({
   },
 }));
 
+import * as mediaTags from './mediaTags';
 import { APP_SUBFOLDERS, ensureAppFolders } from './appPaths';
 import { cleanFileName, deleteDownload, downloadExists, findAnimatedArt, handleLocalAudioRequest, handleLocalThumbRequest, listDownloads, readDownloadCover, readLyrics, revealDownload, saveAnimatedArt, saveDownload, saveLyrics } from './downloads';
 
@@ -27,6 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   if (musicRoot) rmSync(musicRoot, { recursive: true, force: true });
 });
 
@@ -182,7 +190,7 @@ describe('desktop downloads storage', () => {
     expect(await readLyrics(join(musicRoot, 'outside.m4a'))).toBeNull();
   });
 
-  it('finds shared album animated art across songs with matching album metadata and serves bitchord-thumb:// ranges', async () => {
+  it.each(['Custom Named Clip', 'Track One'])('keeps shared album art named %s and serves thumbnail ranges', async (artName) => {
     const atom = (type: string, body: Buffer) => {
       const hdr = Buffer.alloc(8);
       hdr.writeUInt32BE(8 + body.byteLength, 0);
@@ -208,13 +216,13 @@ describe('desktop downloads storage', () => {
 
     const song1 = (await saveDownload('Track One', 'm4a', mp4))!;
     const song2 = (await saveDownload('Track Two', 'm4a', mp4))!;
-    await saveAnimatedArt('Custom Named Clip', 'mp4', mp4);
+    await saveAnimatedArt(artName, 'mp4', mp4);
 
     // Both tracks (and an album lookup without songPath) resolve the same shared album MP4 by embedded album metadata.
     const hit1 = await findAnimatedArt({ songPath: song1 });
     const hit2 = await findAnimatedArt({ songPath: song2 });
     const hitByAlbum = await findAnimatedArt({ album: 'Shared Album', artist: 'Featured Artist' });
-    expect(hit1?.url).toBe('bitchord-thumb://track/Custom%20Named%20Clip.mp4');
+    expect(hit1?.url).toBe(`bitchord-thumb://track/${encodeURIComponent(artName)}.mp4`);
     expect(hit2?.url).toBe(hit1?.url);
     expect(hitByAlbum?.url).toBe(hit1?.url);
 
@@ -266,4 +274,121 @@ it('indexes a library across multiple batches without dropping tracks', async ()
   for (let i = 0; i < 120; i++) writeFileSync(join(root, 'songs', `Song ${i}.mp3`), 'data');
   const files = await listDownloads();
   expect(new Set(files.map(file => file.stem)).size).toBe(120);
+});
+
+it('distinguishes an unreadable songs directory from an empty library', async () => {
+  vi.mocked(readdir).mockRejectedValueOnce(new Error('permission denied'));
+  await expect(listDownloads()).rejects.toThrow('permission denied');
+  expect(await listDownloads()).toEqual([]);
+});
+
+it('retains lyrics and artwork until the last audio format is deleted', async () => {
+  const first = await saveDownload('Shared', 'flac', Uint8Array.of(1));
+  const second = await saveDownload('Shared', 'mp3', Uint8Array.of(2));
+  const lyrics = await saveLyrics('Shared', 'lrc', 'words');
+  const art = await saveAnimatedArt('Shared', 'mp4', Uint8Array.of(3));
+  expect(await deleteDownload(first)).toBe(true);
+  expect(await readLyrics(second)).toEqual({ ext: 'lrc', content: 'words' });
+  expect(readFileSync(art!)[0]).toBe(3);
+  expect(await deleteDownload(second)).toBe(true);
+  expect(() => readFileSync(lyrics!)).toThrow();
+  expect(() => readFileSync(art!)).toThrow();
+});
+
+it('keeps a listed song when its metadata is temporarily unavailable', async () => {
+  const path = await saveDownload('Readable', 'mp3', Uint8Array.of(1));
+  vi.spyOn(mediaTags, 'readMediaTags').mockRejectedValueOnce(new Error('busy'));
+  expect(await listDownloads()).toMatchObject([{ path, sizeBytes: 1, title: null }]);
+});
+
+it('does not guess which sidecars are unused when listing the remaining songs fails', async () => {
+  const path = await saveDownload('Uncertain', 'mp3', Uint8Array.of(2));
+  const lyrics = await saveLyrics('Uncertain', 'lrc', 'preserved');
+  vi.mocked(readdir).mockRejectedValueOnce(new Error('permission denied'));
+  expect(await deleteDownload(path)).toBe(true);
+  expect(downloadExists(path)).toBe(false);
+  expect(readFileSync(lyrics!, 'utf8')).toBe('preserved');
+});
+
+describe('library scan consistency', () => {
+  const tags = { title: null, artist: null, album: null, durationSec: 0, hasCover: false };
+
+  it('reconciles songs removed and added while tags are being read', async () => {
+    const old = await saveDownload('Old', 'mp3', Uint8Array.of(1));
+    const fresh = join(ensureAppFolders(), 'songs', 'Fresh.mp3');
+    vi.spyOn(mediaTags, 'readMediaTags').mockImplementationOnce(async () => {
+      rmSync(old!);
+      writeFileSync(fresh, 'data');
+      return tags;
+    });
+    expect(await listDownloads()).toMatchObject([{ path: fresh, sizeBytes: 4 }]);
+  });
+
+  it('does not combine old size or tags with a replacement file', async () => {
+    const path = await saveDownload('Edited', 'mp3', Uint8Array.of(1));
+    vi.spyOn(mediaTags, 'readMediaTags').mockImplementationOnce(async () => {
+      writeFileSync(path!, 'changed');
+      return { ...tags, title: 'Old' };
+    }).mockResolvedValue({ ...tags, title: 'New' });
+    expect(await listDownloads()).toMatchObject([{ path, title: 'New', sizeBytes: 7 }]);
+  });
+
+  it('stops after one retry if files keep changing and allows a later refresh', async () => {
+    const path = await saveDownload('Busy', 'mp3', Uint8Array.of(1));
+    let size = 1;
+    const read = vi.spyOn(mediaTags, 'readMediaTags').mockImplementation(async () => {
+      writeFileSync(path!, Buffer.alloc(++size));
+      return tags;
+    });
+    await expect(listDownloads()).rejects.toThrow(/changed/);
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockRestore();
+    expect(await listDownloads()).toMatchObject([{ path, sizeBytes: 3 }]);
+  });
+
+  it('bounds tag readers across overlapping refreshes and shares the queued refresh', async () => {
+    const dir = join(ensureAppFolders(), 'songs');
+    for (let i = 0; i < 16; i++) writeFileSync(join(dir, i + '.mp3'), 'data');
+    let active = 0;
+    let peak = 0;
+    const read = vi.spyOn(mediaTags, 'readMediaTags').mockImplementation(async () => {
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active--;
+      return tags;
+    });
+    const lists = await Promise.all([listDownloads(), listDownloads(), listDownloads()]);
+    expect(lists.map((files) => files.length)).toEqual([16, 16, 16]);
+    expect(peak).toBeLessThanOrEqual(8);
+    expect(read.mock.calls.length).toBeLessThanOrEqual(32);
+  });
+
+  it('ignores truncated FLAC picture blocks and still indexes the song', async () => {
+    await saveDownload('Broken', 'flac', Buffer.from([0x66, 0x4c, 0x61, 0x43, 0x86, 0, 1, 0]));
+    expect(await listDownloads()).toMatchObject([{ stem: 'Broken', hasCover: false, coverUrl: null }]);
+  });
+});
+
+it('runs a queued refresh even if the first directory read fails', async () => {
+  await saveDownload('Recovered', 'mp3', Uint8Array.of(1));
+  vi.mocked(readdir).mockRejectedValueOnce(new Error('permission denied'));
+  const failed = listDownloads();
+  const queued = listDownloads();
+  await expect(failed).rejects.toThrow('permission denied');
+  expect(await queued).toMatchObject([{ stem: 'Recovered' }]);
+});
+
+it('skips excessively large text fields without losing later FLAC tags', async () => {
+  const u32 = (n: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(n);
+    return bytes;
+  };
+  const title = Buffer.from('TITLE=' + 'x'.repeat(17000));
+  const artist = Buffer.from('ARTIST=Valid');
+  const block = Buffer.concat([u32(0), u32(2), u32(title.length), title, u32(artist.length), artist]);
+  const header = Buffer.from([0x84, 0, 0, 0]);
+  header.writeUIntBE(block.length, 1, 3);
+  await saveDownload('Tags', 'flac', Buffer.concat([Buffer.from('fLaC'), header, block]));
+  expect(await listDownloads()).toMatchObject([{ title: null, artist: 'Valid' }]);
 });

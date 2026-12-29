@@ -1,6 +1,6 @@
 import { shell } from 'electron';
 import { createReadStream, existsSync } from 'node:fs';
-import { open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { lstat, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, normalize, relative, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { ensureAppFolders } from './appPaths';
@@ -339,7 +339,12 @@ async function scanEntries<T, R>(entries: T[], inspect: (entry: T) => Promise<R>
   const results: R[] = [];
   const batchSize = 8;
   for (let i = 0; i < entries.length; i += batchSize) {
-    results.push(...await Promise.all(entries.slice(i, i + batchSize).map(inspect)));
+    // Drain the whole batch before a failed scan hands its slot to the next refresh.
+    const batch = await Promise.allSettled(entries.slice(i, i + batchSize).map(inspect));
+    for (const result of batch) {
+      if (result.status === 'rejected') throw result.reason;
+      results.push(result.value);
+    }
   }
   return results;
 }
@@ -466,46 +471,108 @@ export async function readDownloadCover(fileName: unknown): Promise<EmbeddedCove
   return readEmbeddedCover(target);
 }
 
-/** Lists every audio file stored in `BitChord/songs` with embedded tags, duration, cover, and sidecar flags. */
-export async function listDownloads(): Promise<ListedDownloadFile[]> {
+// A refresh requested during a scan needs a fresh snapshot. Collapse bursts
+// into one follow-up instead of multiplying the per-batch file handle budget.
+let activeScan: Promise<ListedDownloadFile[]> | null = null;
+let queuedScan: Promise<ListedDownloadFile[]> | null = null;
+
+export function listDownloads(): Promise<ListedDownloadFile[]> {
+  if (activeScan) {
+    const followUp = () => {
+      queuedScan = null;
+      return listDownloads();
+    };
+    queuedScan ??= activeScan.then(followUp, followUp);
+    return queuedScan;
+  }
+  activeScan = scanLibrary().finally(() => { activeScan = null; });
+  return activeScan;
+}
+
+async function audioNames(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  return entries.filter((entry) => entry.isFile() && AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase()))
+    .map((entry) => entry.name);
+}
+
+async function songInfo(path: string) {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function scanLibrary(): Promise<ListedDownloadFile[]> {
   const songs = songsDir();
   const lyrics = lyricsDir();
-  const [entries, thumbs] = await Promise.all([readdir(songs, { withFileTypes: true }).catch(() => []), indexThumbnails()]);
+  const names = await audioNames(songs);
+  const [thumbs, lyricEntries] = await Promise.all([
+    indexThumbnails(),
+    readdir(lyrics, { withFileTypes: true }).catch(() => null),
+  ]);
   const thumbByStem = new Map(thumbs.map((t) => [normMeta(t.stem), t]));
-  const results = await scanEntries(entries, async (entry): Promise<ListedDownloadFile | null> => {
-    if (!entry.isFile()) return null;
-    const extDot = extname(entry.name).toLowerCase();
-    if (!AUDIO_EXTENSIONS.has(extDot)) return null;
-    const fullPath = join(songs, entry.name);
-    const [info, tags] = await Promise.all([stat(fullPath).catch(() => null), readMediaTags(fullPath).catch(() => null)]);
-    if (!info || !tags) return null;
-    const stem = basename(entry.name, extname(entry.name));
-    const lyricsExt = existsSync(join(lyrics, `${stem}.ttml`))
-      ? 'ttml'
-      : existsSync(join(lyrics, `${stem}.lrc`))
-        ? 'lrc'
-        : null;
+  // Avoid two synchronous filesystem probes per track. Let the filesystem
+  // resolve case variants on volumes with case-insensitive names.
+  const lyricNames = lyricEntries && new Set(lyricEntries.filter((e) => e.isFile()).map((e) => e.name));
+  const foldedNames = lyricNames && new Set([...lyricNames].map((name) => name.toLowerCase()));
+  const hasLyrics = async (name: string) => {
+    if (lyricNames?.has(name)) return true;
+    if (foldedNames && !foldedNames.has(name.toLowerCase())) return false;
+    return stat(join(lyrics, name)).then((info) => info.isFile(), () => false);
+  };
+  const first = await scanSongs(songs, names, thumbs, thumbByStem, hasLyrics);
+  if (first) return first;
+  const retry = await scanSongs(songs, await audioNames(songs), thumbs, thumbByStem, hasLyrics);
+  if (retry) return retry;
+  // An incomplete list would erase previously indexed tracks in the renderer.
+  throw new Error('Library changed during refresh. Try again after file changes finish.');
+}
+
+async function scanSongs(
+  songs: string,
+  names: string[],
+  thumbs: IndexedThumb[],
+  thumbByStem: Map<string, IndexedThumb>,
+  hasLyrics: (name: string) => Promise<boolean>,
+): Promise<ListedDownloadFile[] | null> {
+  const results = await scanEntries(names, async (name): Promise<ListedDownloadFile | null> => {
+    const extDot = extname(name).toLowerCase();
+    const fullPath = join(songs, name);
+    const info = await songInfo(fullPath);
+    if (!info?.isFile()) return null;
+    const tags = await readMediaTags(fullPath).catch(() => null);
+    const after = await songInfo(fullPath);
+    if (!after?.isFile() || info.ino !== after.ino || info.size !== after.size ||
+        info.mtimeMs !== after.mtimeMs || info.ctimeMs !== after.ctimeMs) return null;
+    const stem = basename(name, extname(name));
+    const lyricsExt = await hasLyrics(stem + '.ttml') ? 'ttml' : await hasLyrics(stem + '.lrc') ? 'lrc' : null;
     const thumbMatch =
-      thumbByStem.get(normMeta(stem)) ?? (tags.album ? matchAlbumThumb(thumbs, tags.album, tags.artist ?? '') : null);
+      thumbByStem.get(normMeta(stem)) ?? (tags?.album ? matchAlbumThumb(thumbs, tags.album, tags.artist ?? '') : null);
     const animatedArtExt = thumbMatch?.ext ?? null;
     return {
       path: fullPath,
-      fileName: entry.name,
+      fileName: name,
       stem,
       ext: extDot.slice(1),
       sizeBytes: info.size,
       mtimeMs: info.mtimeMs,
       lyricsExt,
       animatedArtExt,
-      title: tags.title,
-      artist: tags.artist,
-      album: tags.album,
-      durationSec: tags.durationSec,
-      hasCover: tags.hasCover,
-      coverUrl: tags.hasCover ? `bitchord-cover://track/${encodeURIComponent(entry.name)}` : null,
+      title: tags?.title ?? null,
+      artist: tags?.artist ?? null,
+      album: tags?.album ?? null,
+      durationSec: tags?.durationSec ?? 0,
+      hasCover: tags?.hasCover ?? false,
+      coverUrl: tags?.hasCover ? `bitchord-cover://track/${encodeURIComponent(name)}` : null,
     };
   });
-  return results.filter((item): item is ListedDownloadFile => item !== null).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const files = results.filter((item): item is ListedDownloadFile => item !== null);
+  if (files.length !== names.length) return null;
+  const remaining = new Set(await audioNames(songs));
+  if (remaining.size !== files.length || files.some((file) => !remaining.has(file.fileName))) return null;
+  return files.sort((a, b) => b.mtimeMs - a.mtimeMs || a.fileName.localeCompare(b.fileName));
 }
 
 /** Reads sidecar lyrics (`.ttml` or `.lrc`) saved alongside a downloaded song in `BitChord/lyrics`. */
@@ -528,39 +595,52 @@ export async function readLyrics(songPath: unknown): Promise<{ ext: 'ttml' | 'lr
 export async function deleteDownload(path: unknown): Promise<boolean> {
   if (typeof path !== 'string') return false;
   const target = normalize(path);
-  if (!isInside(songsDir(), target, AUDIO_EXTENSIONS)) return false;
+  const songs = songsDir();
+  if (!isInside(songs, target, AUDIO_EXTENSIONS)) return false;
   const deletedTags = await readMediaTags(target).catch(() => null);
   await unlink(target);
-  const stem = basename(target, extname(target));
+  // The audio removal already succeeded. A cleanup failure cannot undo it.
+  await removeUnusedSidecars(songs, basename(target, extname(target)), deletedTags).catch((error: unknown) => {
+    console.warn('BitChord: sidecar cleanup failed', error);
+  });
+  return true;
+}
+
+async function removeUnusedSidecars(songs: string, stem: string, deletedTags: MediaFileTags | null): Promise<void> {
+  const lyrics = lyricsDir();
+  const thumbnails = thumbnailsDir();
+  const album = deletedTags?.album?.trim();
+  const hasLyrics = [...LYRICS_EXTENSIONS].some(ext => existsSync(join(lyrics, stem + ext)));
+  const hasArt = [...ANIMATED_ART_EXTENSIONS].some(ext => existsSync(join(thumbnails, stem + ext)));
+  if (!hasLyrics && !hasArt && !album) return;
+
+  // Only remove unshared sidecars. If the library cannot be enumerated, preserve them.
+  const entries = await readdir(songs, { withFileTypes: true }).catch(() => null);
+  if (!entries) return;
+  const remaining = entries.filter(entry => entry.isFile() && AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase()));
+  const stems = new Set(remaining.map(entry => normMeta(basename(entry.name, extname(entry.name)))));
+  if (stems.has(normMeta(stem))) return;
+
   const removeSidecars = async (dir: string, extensions: Set<string>) => {
     for (const ext of extensions) {
-      const sidecar = join(dir, stem + ext);
-      if (existsSync(sidecar)) {
-        await unlink(sidecar).catch(() => {});
-      }
+      await unlink(join(dir, stem + ext)).catch(() => {});
     }
   };
-  await removeSidecars(lyricsDir(), LYRICS_EXTENSIONS);
-  await removeSidecars(thumbnailsDir(), ANIMATED_ART_EXTENSIONS);
+  if (hasLyrics) await removeSidecars(lyrics, LYRICS_EXTENSIONS);
 
-  // Clean up an album-shared animated cover only once no remaining song shares that album.
-  const deletedAlbum = deletedTags?.album?.trim();
-  if (deletedAlbum) {
-    const songs = await readdir(songsDir(), { withFileTypes: true }).catch(() => []);
-    let albumStillUsed = false;
-    for (const entry of songs) {
-      if (!entry.isFile() || !AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
-      const tags = await readMediaTags(join(songsDir(), entry.name)).catch(() => null);
-      if (tags?.album && normMeta(tags.album) === normMeta(deletedAlbum)) {
-        albumStillUsed = true;
-        break;
+  // An album cover can also have the same name as the track being deleted.
+  if (album) {
+    const shared = matchAlbumThumb(await indexThumbnails(), album, deletedTags?.artist ?? '');
+    if (shared) {
+      let inUse = stems.has(normMeta(shared.stem));
+      for (const entry of remaining) {
+        if (inUse) break;
+        const tags = await readMediaTags(join(songs, entry.name)).catch(() => null);
+        inUse = !tags || normMeta(tags.album) === normMeta(album);
       }
-    }
-    if (!albumStillUsed) {
-      const thumbs = await indexThumbnails();
-      const shared = matchAlbumThumb(thumbs, deletedAlbum, deletedTags?.artist ?? '');
-      if (shared) await unlink(shared.fullPath).catch(() => {});
+      if (inUse && normMeta(shared.stem) === normMeta(stem)) return;
+      if (!inUse) await unlink(shared.fullPath).catch(() => {});
     }
   }
-  return true;
+  if (hasArt) await removeSidecars(thumbnails, ANIMATED_ART_EXTENSIONS);
 }
