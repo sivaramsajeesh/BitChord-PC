@@ -505,3 +505,24 @@ describe('runMigration', () => {
     expect(readFileSync(join(paths.targetUserData, 'models', 'readable.onnx'), 'utf8')).toBe('ok');
   });
 });
+
+it('excludes partially downloaded models from both preview and copying', () => {
+  writeFile(join(paths.sourceUserData, 'models', 'voice.onnx.part'), 'unfinished');
+  writeFile(join(paths.sourceUserData, 'models', 'ready.onnx'), 'ready');
+  expect(previewMigration(paths).items).toMatchObject([{ id: 'models', fileCount: 1, sizeBytes: 5 }]);
+  expect(runMigration(paths, ['models']).summary.copiedFiles).toBe(1);
+  expect(existsSync(join(paths.targetUserData, 'models', 'voice.onnx.part'))).toBe(false);
+});
+
+it('keeps copies inside the destination even when a subdirectory is a link', () => {
+  const other = join(root, 'other');
+  const dest = join(paths.targetUserData, 'models');
+  mkdirSync(other);
+  mkdirSync(dest, { recursive: true });
+  symlinkSync(other, join(dest, 'nested'), 'junction');
+  writeFile(join(paths.sourceUserData, 'models', 'nested', 'voice.onnx'), 'fixture');
+  writeFile(join(paths.sourceUserData, 'models', 'ready.onnx'), 'ready');
+  const result = runMigration(paths, ['models']);
+  expect(result.items).toMatchObject([{ status: 'partial', copiedFiles: 1, failedFiles: 1 }]);
+  expect(existsSync(join(other, 'voice.onnx'))).toBe(false);
+});

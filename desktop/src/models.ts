@@ -1,7 +1,7 @@
 import { app, ipcMain, net, type BrowserWindow } from 'electron';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from 'node:fs';
 import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -182,22 +182,22 @@ export function handleModelRequest(request: Request): Response {
   });
 }
 
-/** Lets go of any file this version doesn't use: an older model, or a fetch cut off midway. */
-function removeStrays(): void {
+/** Imported models may belong to another version. Only clean up our own interrupted downloads. */
+function removeInterruptedDownloads(): void {
   const dir = modelsDir();
-  if (!existsSync(dir)) return;
-  for (const name of readdirSync(dir)) {
-    if (MODELS.some((m) => m.file === name)) continue;
+  for (const model of MODELS) {
     try {
-      rmSync(join(dir, name), { force: true, recursive: true });
+      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+      const partial = join(dir, model.file + '.part');
+      if (lstatSync(partial, { throwIfNoEntry: false })?.isFile()) unlinkSync(partial);
     } catch {
-      // in use or locked: tried again at the next launch
+      // A locked or inaccessible cache must not block desktop startup.
     }
   }
 }
 
 export function serveModels(window: () => BrowserWindow | null, fromPage: FromPage): void {
-  removeStrays();
+  removeInterruptedDownloads();
   push = (value) => {
     const contents = window()?.webContents;
     if (contents && !contents.isDestroyed()) contents.send('bitchord-models:event', value);

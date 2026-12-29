@@ -275,7 +275,7 @@ function measureDirectory(dir: string): DirStats {
       const full = join(current, entry.name);
       if (entry.isDirectory()) {
         walk(full);
-      } else if (entry.isFile()) {
+      } else if (entry.isFile() && !entry.name.endsWith('.part')) {
         try {
           sizeBytes += lstatSync(full).size;
           fileCount += 1;
@@ -600,6 +600,11 @@ function migrateModels(paths: MigrationPaths): MigrationItemResult {
   const walk = (srcDir: string, dstDir: string, relPrefix: string): void => {
     let entries;
     try {
+      // Check each destination level before descending. Recursive mkdir follows links.
+      const destination = lstatSync(dstDir, { throwIfNoEntry: false });
+      if (destination && !destination.isDirectory()) {
+        throw new Error('destination is not a regular directory');
+      }
       entries = readdirSync(srcDir, { withFileTypes: true });
     } catch (error) {
       failedFiles += 1;
@@ -618,7 +623,7 @@ function migrateModels(paths: MigrationPaths): MigrationItemResult {
         walk(srcFile, dstFile, rel);
         continue;
       }
-      if (!entry.isFile()) continue;
+      if (!entry.isFile() || entry.name.endsWith('.part')) continue;
 
       try {
         const existing = lstatSync(dstFile);
