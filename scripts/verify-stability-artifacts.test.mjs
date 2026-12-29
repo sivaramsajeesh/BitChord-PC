@@ -194,6 +194,25 @@ describe('verify-stability-artifacts', () => {
     assert.throws(() => verifyArtifacts({ dir: badSub }), /invalid.*version/i);
   });
 
+  it('allows only the matching builder icon cache during per-platform verification', () => {
+    for (const [target, cache, wrong, names] of [
+      ['win', '.icon-ico', '.icon-icns', ['win-x64.exe']],
+      ['mac', '.icon-icns', '.icon-ico', ['mac-arm64.dmg', 'mac-x64.dmg']],
+    ]) {
+      const dir = mkdtempSync(join(tempRoot, 'icon-cache-'));
+      for (const name of names) writeArtifact(dir, `BitChord-Stability-1.12.0-${name}`);
+      mkdirSync(join(dir, cache));
+      assert.equal(verifyArtifacts({ dir, target, allowBuilderExtras: true }).files.length, names.length);
+      assert.throws(() => verifyArtifacts({ dir, target }), /unexpected directory/i);
+      mkdirSync(join(dir, wrong));
+      assert.throws(() => verifyArtifacts({ dir, target, allowBuilderExtras: true }), /unexpected directory/i);
+    }
+    const dir = mkdtempSync(join(tempRoot, 'strict-icons-'));
+    writeFullSet(dir, '1.12.0');
+    mkdirSync(join(dir, '.icon-ico'));
+    assert.throws(() => verifyArtifacts({ dir, allowBuilderExtras: true }), /unexpected directory/i);
+  });
+
   it('supports target-specific checks with --allow-builder-extras while staying strict on installers', () => {
     const winDir = mkdtempSync(join(tempRoot, 'win-release-'));
     writeArtifact(winDir, 'BitChord-Stability-1.12.0-ci.abcdef0-win-x64.exe');

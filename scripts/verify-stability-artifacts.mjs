@@ -65,7 +65,10 @@ function isAllowedBuilderExtraFile(name) {
   return BUILDER_EXTRA_FILE_PATTERNS.some((pattern) => pattern.test(name));
 }
 
-function isAllowedBuilderExtraDir(name) {
+function isAllowedBuilderExtraDir(name, target) {
+  // Electron Builder converts the PNG icon in a platform-specific cache.
+  if (target === 'win' && name === '.icon-ico') return true;
+  if (target === 'mac' && name === '.icon-icns') return true;
   return BUILDER_EXTRA_DIR_PATTERNS.some((pattern) => pattern.test(name));
 }
 
@@ -130,7 +133,7 @@ export function verifyArtifacts({
       continue;
     }
     if (stat.isDirectory()) {
-      if (allowExtras && isAllowedBuilderExtraDir(name)) continue;
+      if (allowExtras && isAllowedBuilderExtraDir(name, target)) continue;
       errors.push(`Unexpected directory entry: ${name}`);
       continue;
     }
