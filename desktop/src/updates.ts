@@ -156,6 +156,14 @@ async function startDownload(): Promise<void> {
   const asset = update?.asset;
   if (!update || !asset || download.state === 'downloading') return;
   if (download.state === 'ready' && readyFile && existsSync(readyFile)) return;
+  if (!asset.sha256) {
+    setDownload({ state: 'failed', message: 'Update asset is missing a required SHA-256 digest.' });
+    return;
+  }
+  if (asset.size === null || !Number.isFinite(asset.size) || asset.size <= 0) {
+    setDownload({ state: 'failed', message: 'Update asset is missing a valid file size.' });
+    return;
+  }
 
   const controller = new AbortController();
   abort = controller;

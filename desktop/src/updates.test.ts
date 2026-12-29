@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -160,5 +161,123 @@ describe('updates', () => {
 
     handlers.get('bitchord-update:open-release')!(event);
     expect(openExternallyMock).toHaveBeenLastCalledWith(releaseUrl);
+  });
+});
+
+function makeAssets(extra: Record<string, unknown> = {}) {
+  const names = [
+    'BitChord-1.12.0-win-x64.exe',
+    'BitChord-1.12.0-mac-arm64.dmg',
+    'BitChord-1.12.0-mac-x64.dmg',
+    'BitChord-1.12.0-linux-x86_64.AppImage',
+    'BitChord-1.12.0-linux-amd64.deb',
+  ];
+  return names.map((name) => ({
+    name,
+    browser_download_url: `https://github.com/TeamBitChord/BitChord-PC/releases/download/v1.12/${name}`,
+    state: 'uploaded',
+    size: 11,
+    digest: `sha256:${createHash('sha256').update('hello world').digest('hex')}`,
+    ...extra,
+  }));
+}
+
+function byteStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(bytes);
+      controller.close();
+    },
+  });
+}
+
+describe('updates download integrity', () => {
+  const getSnap = async () =>
+    (await handlers.get('bitchord-update:snapshot')!(event)) as {
+      available: { asset: { name: string } | null } | null;
+      download: { state: string; message?: string };
+    };
+
+  async function seedRelease(assetExtra: Record<string, unknown>, version = '1.12') {
+    vi.useRealTimers();
+    mockVersion = '1.11.0';
+    serveUpdates(() => null, fromPage, resolveUpdateConfig('sivaramsajeesh/BitChord-PC', 'disabled'));
+    serveUpdates(() => null, fromPage, resolveUpdateConfig());
+    netFetchMock.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        tag_name: `v${version}`,
+        html_url: `https://github.com/TeamBitChord/BitChord-PC/releases/tag/v${version}`,
+        body: 'Upstream notes',
+        draft: false,
+        prerelease: false,
+        assets: makeAssets(assetExtra),
+      }),
+    });
+    await handlers.get('bitchord-update:check')!(event);
+    netFetchMock.mockClear();
+  }
+
+  it('refuses to download when sha256 digest is missing', async () => {
+    await seedRelease({ digest: undefined });
+
+    handlers.get('bitchord-update:download')!(event);
+    await vi.waitFor(async () => expect((await getSnap()).download.state).toBe('failed'));
+
+    expect(netFetchMock).not.toHaveBeenCalled();
+    expect((await getSnap()).download.message).toMatch(/SHA-256/i);
+    expect(existsSync(join(userDataDir, 'updates'))).toBe(false);
+  });
+
+  it('refuses to download when asset size is null or zero', async () => {
+    for (const badSize of [null, 0]) {
+      await seedRelease({ size: badSize });
+
+      handlers.get('bitchord-update:download')!(event);
+      await vi.waitFor(async () => expect((await getSnap()).download.state).toBe('failed'));
+
+      expect(netFetchMock).not.toHaveBeenCalled();
+      expect((await getSnap()).download.message).toMatch(/file size/i);
+      expect(existsSync(join(userDataDir, 'updates'))).toBe(false);
+    }
+  });
+
+  it('downloads and verifies a payload with matching size and sha256', async () => {
+    const payload = Buffer.from('hello world');
+    const digest = `sha256:${createHash('sha256').update(payload).digest('hex')}`;
+    await seedRelease({ size: payload.byteLength, digest });
+    const assetName = (await getSnap()).available!.asset!.name;
+
+    netFetchMock.mockResolvedValueOnce({ ok: true, body: byteStream(payload) });
+    handlers.get('bitchord-update:download')!(event);
+    await vi.waitFor(async () => expect((await getSnap()).download.state).toBe('ready'));
+
+    const finalFile = join(userDataDir, 'updates', assetName);
+    expect(existsSync(finalFile)).toBe(true);
+    expect(readFileSync(finalFile)).toEqual(payload);
+    expect(existsSync(`${finalFile}.part`)).toBe(false);
+  });
+
+  it('fails and removes .part when sha256 or byte count mismatches', async () => {
+    const payload = Buffer.from('hello world');
+    const goodDigest = `sha256:${createHash('sha256').update(payload).digest('hex')}`;
+    await seedRelease({ size: payload.byteLength, digest: `sha256:${'0'.repeat(64)}` });
+    const assetName = (await getSnap()).available!.asset!.name;
+    const target = join(userDataDir, 'updates', assetName);
+
+    netFetchMock.mockResolvedValueOnce({ ok: true, body: byteStream(payload) });
+    handlers.get('bitchord-update:download')!(event);
+    await vi.waitFor(async () => expect((await getSnap()).download.state).toBe('failed'));
+    expect((await getSnap()).download.message).toMatch(/SHA-256/i);
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(`${target}.part`)).toBe(false);
+
+    await seedRelease({ size: payload.byteLength + 5, digest: goodDigest });
+    netFetchMock.mockResolvedValueOnce({ ok: true, body: byteStream(payload) });
+    handlers.get('bitchord-update:download')!(event);
+    await vi.waitFor(async () => expect((await getSnap()).download.state).toBe('failed'));
+    expect((await getSnap()).download.message).toMatch(/incomplete/i);
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(`${target}.part`)).toBe(false);
   });
 });
