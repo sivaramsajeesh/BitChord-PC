@@ -591,7 +591,8 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('bitchord-migration:copy', (event, selectedIds: unknown) => {
     if (!fromPage(event) || !IDENTITY.isFork || !Array.isArray(selectedIds)) return emptyMigrationResult();
-    const ids = selectedIds.filter((id): id is string => typeof id === 'string') as MigrationItemId[];
+    // App settings require field-level consent. Never copy raw settings via IPC.
+    const ids = selectedIds.filter((id): id is MigrationItemId => id === 'desktop-prefs' || id === 'models');
     return runMigration(migrationPaths(), ids);
   });
 

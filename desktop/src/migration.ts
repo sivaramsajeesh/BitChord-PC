@@ -1,3 +1,4 @@
+import type { ImportablePreferences } from '@bitchord/shared';
 import {
   closeSync,
   constants as fsConstants,
@@ -76,6 +77,7 @@ export const MIGRATION_EXCLUDED: readonly MigrationExcludedItem[] = [
 ] as const;
 
 export interface MigrationPreviewItem {
+  preferences?: ImportablePreferences;
   id: MigrationItemId;
   label: string;
   kind: 'file' | 'directory';
@@ -137,7 +139,7 @@ const ITEM_META: Record<MigrationItemId, ItemMeta> = {
   settings: {
     label: 'App settings (settings.json)',
     kind: 'file',
-    selectedByDefault: true,
+    selectedByDefault: false,
   },
   'desktop-prefs': {
     label: 'Tray and audio preferences (bitchord-desktop.json)',
@@ -209,6 +211,36 @@ function findNewestValidSettings(paths: MigrationPaths): { path: string; raw: Bu
     }
   }
   return newest ? { path: newest.path, raw: newest.raw } : null;
+}
+
+// Never expose raw config through IPC. Skip private endpoints, service credentials,
+// account activity settings and options that can change the active queue or volume.
+function reviewPreferences(raw: Buffer): ImportablePreferences {
+  const source: Record<string, unknown> = JSON.parse(raw.toString('utf8'));
+  const result: ImportablePreferences = {};
+  const { player, spotify, apple, lyrics } = source;
+  if (isPlainObject(player)) {
+    const { showNerdStats, automixBars, automixSameAlbum, crossfadeSec } = player;
+    if (typeof showNerdStats === 'boolean') result.showNerdStats = showNerdStats;
+    if (typeof automixSameAlbum === 'boolean') result.automixSameAlbum = automixSameAlbum;
+    if (automixBars === 4 || automixBars === 8 || automixBars === 16) result.automixBars = automixBars;
+    if (crossfadeSec === 0 || crossfadeSec === 3 || crossfadeSec === 6 || crossfadeSec === 9 || crossfadeSec === 12) {
+      result.crossfadeSec = crossfadeSec;
+    }
+  }
+  if (isPlainObject(spotify) && typeof spotify.canvas === 'boolean') result.canvas = spotify.canvas;
+  if (isPlainObject(apple)) {
+    const { artistArt, motion, motionQuality } = apple;
+    if (typeof artistArt === 'boolean') result.artistArt = artistArt;
+    if (typeof motion === 'boolean') result.motion = motion;
+    if (motionQuality === 'auto' || motionQuality === 'high' || motionQuality === 'low') result.motionQuality = motionQuality;
+  }
+  if (isPlainObject(lyrics)) {
+    const { offsetMs, preferSyllables } = lyrics;
+    if (typeof preferSyllables === 'boolean') result.preferSyllables = preferSyllables;
+    if (typeof offsetMs === 'number' && Number.isInteger(offsetMs) && Math.abs(offsetMs) <= 5000) result.offsetMs = offsetMs;
+  }
+  return result;
 }
 
 /**
@@ -343,6 +375,7 @@ export function previewMigration(paths: MigrationPaths): MigrationPreview {
     items.push({
       id: 'settings',
       ...ITEM_META.settings,
+      preferences: reviewPreferences(settings.raw),
       sourcePath: settings.path,
       destPath: settingsDest,
       existsInTarget: pathExists(settingsDest),

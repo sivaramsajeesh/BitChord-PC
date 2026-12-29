@@ -9,6 +9,7 @@ import { useParty } from '@/party/useParty';
 import { useConnect } from '@/connect/session';
 import { useSoftwareUpdate } from '@/shell/softwareUpdate';
 import { VersionNotesDialog } from '@/shell/VersionNotesDialog';
+import { PreferenceImport } from './PreferenceImport';
 import { settingsUi } from './settingsStyles';
 
 export function Glyph({ Icon, color, ink }: { Icon: ComponentType<{ size?: number }>; color: string; ink?: string }) {
@@ -88,6 +89,7 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
         .filter((item) => item.status === 'partial' || item.status === 'failed')
         .map((item) => item.id));
       const choices = next.items.filter((item) => {
+        if (item.preferences) return false;
         if (result) return incomplete.has(item.id) && (item.kind === 'directory' || !item.existsInTarget);
         return item.selectedByDefault && !item.existsInTarget;
       });
@@ -102,6 +104,9 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
   }, [result, retry]);
 
   if (hidden || !config.desktop || !desktop?.migration || (!preview?.available && !result && !previewError)) return null;
+
+  const preferences = preview?.items.find((item) => item.id === 'settings')?.preferences;
+  const files = preview?.items.filter((item) => !item.preferences) ?? [];
 
   const toggle = (id: MigrationItemId) => {
     setSelected((prev) => {
@@ -120,7 +125,7 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
     setCopying(true);
     setError(null);
     try {
-      const ids = preview.items.filter((item) => selected.has(item.id)).map((item) => item.id);
+      const ids = files.filter((item) => selected.has(item.id)).map((item) => item.id);
       const outcome = await api.copy(ids);
       setPreview(null);
       // The refreshed preview may no longer include the copied items.
@@ -137,7 +142,7 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
     <section className={`${settingsUi.group} mb-4 p-4`}>
       <h2 className="type-subhead-emphasized text-primary">Import from Upstream BitChord</h2>
       <p className="mt-1 type-footnote text-secondary">
-        BitChord Stability copies only missing files. Your original files stay in place.
+        Your upstream files stay in place. Existing files are skipped when copying.
       </p>
       {result && !preview && !previewError && (
         <p role="status" className="mt-3 type-footnote text-secondary">Refreshing import preview…</p>
@@ -153,10 +158,11 @@ function MigrationCard({ hidden }: { hidden: boolean }) {
           </button>
         </div>
       )}
-      {preview?.available && (
+      {preferences && <PreferenceImport source={preferences} />}
+      {preview?.available && files.length > 0 && (
         <>
           <ul className="mt-3 flex flex-col gap-2.5">
-            {preview.items.map((item) => (
+            {files.map((item) => (
               <li key={item.id} className="flex items-start gap-2.5">
                 <input
                   type="checkbox"

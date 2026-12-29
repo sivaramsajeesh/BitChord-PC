@@ -40,6 +40,7 @@ vi.mock('@/party/useParty', () => ({
   useParty: () => ({ code: null }),
 }));
 
+import { useLyricsSettings } from '@/lyrics/settings';
 import SettingsPage from './SettingsPage';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -314,5 +315,90 @@ describe('SettingsPage upstream import', () => {
     await act(async () => search(''));
     expect(button().disabled).toBe(true);
     expect(preview).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('explicit settings import', () => {
+  const copy = vi.fn();
+  const button = (name: string) => Array.from(host.querySelectorAll('button')).find((b) => b.textContent === name)!;
+  const click = async (name: string) => act(async () => button(name).click());
+  const offset = () => host.querySelector<HTMLInputElement>('input[aria-label="Lyrics offset"]')!;
+
+  beforeEach(() => {
+    useLyricsSettings.getState().hydrate({ offsetMs: 0, preferSyllables: false });
+    copy.mockClear();
+    mockDesktop.migration = {
+      preview: async () => ({
+        available: true, sourceAppRoot: '/old', sourceUserData: '/old/user',
+        targetAppRoot: '/new', targetUserData: '/new/user', excluded: [],
+        items: [{
+          id: 'settings', label: 'App settings', kind: 'file', sourcePath: '/old/settings.json',
+          destPath: '/new/settings.json', existsInTarget: true, selectedByDefault: false,
+          fileCount: 1, sizeBytes: 100, preferences: { offsetMs: 700, preferSyllables: true },
+        }],
+      }),
+      copy,
+    };
+  });
+
+  afterEach(() => {
+    useLyricsSettings.getState().hydrate({ offsetMs: 0, preferSyllables: false });
+  });
+
+  it('requires explicit selection, persists only checked fields and supports undo', async () => {
+    await act(async () => renderSettings());
+    expect(button('Copy Selected')).toBeUndefined();
+    await click('Review settings');
+    expect(offset().checked).toBe(false);
+    expect(button('Import selected settings').disabled).toBe(true);
+    expect(host.textContent).toContain('0 ms → 700 ms');
+    await act(async () => offset().click());
+    await click('Cancel');
+    expect(useLyricsSettings.getState().offsetMs).toBe(0);
+    await click('Review settings');
+    expect(offset().checked).toBe(false);
+    await act(async () => offset().click());
+    await click('Import selected settings');
+    expect(useLyricsSettings.getState()).toMatchObject({ offsetMs: 700, preferSyllables: false });
+    expect(JSON.parse(localStorage.getItem('bitchord:lyrics')!).offsetMs).toBe(700);
+    expect(copy).not.toHaveBeenCalled();
+    await click('Undo import');
+    expect(useLyricsSettings.getState().offsetMs).toBe(0);
+    expect(JSON.parse(localStorage.getItem('bitchord:lyrics')!).offsetMs).toBe(0);
+  });
+
+  it('rolls back a partially applied selection on storage failure and allows retry', async () => {
+    await act(async () => renderSettings());
+    await click('Review settings');
+    await act(async () => host.querySelector<HTMLInputElement>('input[aria-label="Syllable timing"]')!.click());
+    await act(async () => offset().click());
+    const save = localStorage.setItem.bind(localStorage);
+    const storage = vi.spyOn(localStorage, 'setItem')
+      .mockImplementationOnce(save)
+      .mockImplementationOnce(() => { throw new Error('Storage full'); });
+    await click('Import selected settings');
+    storage.mockRestore();
+    expect(host.textContent).toContain('Previous values restored');
+    expect(useLyricsSettings.getState()).toMatchObject({ offsetMs: 0, preferSyllables: false });
+    expect(JSON.parse(localStorage.getItem('bitchord:lyrics')!)).toMatchObject({ offsetMs: 0, preferSyllables: false });
+    await click('Import selected settings');
+    expect(useLyricsSettings.getState()).toMatchObject({ offsetMs: 700, preferSyllables: true });
+  });
+
+  it('protects local edits made during review or after import', async () => {
+    await act(async () => renderSettings());
+    await click('Review settings');
+    await act(async () => offset().click());
+    useLyricsSettings.getState().setOffsetMs(200);
+    await click('Import selected settings');
+    expect(useLyricsSettings.getState().offsetMs).toBe(200);
+    expect(host.textContent).toContain('changed');
+    await click('Review settings');
+    await act(async () => offset().click());
+    await click('Import selected settings');
+    useLyricsSettings.getState().setOffsetMs(300);
+    await click('Undo import');
+    expect(useLyricsSettings.getState().offsetMs).toBe(300);
+    expect(copy).not.toHaveBeenCalled();
   });
 });

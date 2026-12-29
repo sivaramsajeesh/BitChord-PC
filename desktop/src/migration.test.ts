@@ -101,7 +101,7 @@ describe('previewMigration', () => {
       destPath: join(paths.targetAppRoot, 'config', 'settings.json'),
       existsInTarget: false,
       fileCount: 1,
-      selectedByDefault: true,
+      selectedByDefault: false,
     });
     expect(settings?.sizeBytes).toBeGreaterThan(0);
 
@@ -525,4 +525,42 @@ it('keeps copies inside the destination even when a subdirectory is a link', () 
   const result = runMigration(paths, ['models']);
   expect(result.items).toMatchObject([{ status: 'partial', copiedFiles: 1, failedFiles: 1 }]);
   expect(existsSync(join(other, 'voice.onnx'))).toBe(false);
+});
+
+describe('preference review', () => {
+  it('offers validated values after first launch without copying secrets or overwriting settings', () => {
+    const src = join(paths.sourceAppRoot, 'config', 'settings.json');
+    const dst = join(paths.targetAppRoot, 'config', 'settings.json');
+    const raw = JSON.stringify({
+      player: { showNerdStats: true, automixBars: 8, crossfadeSec: 6, volume: 1, muted: false },
+      apple: { motion: false, motionQuality: 'high' },
+      lyrics: { offsetMs: -500, preferSyllables: true },
+      signature: { apiUrl: 'private-url' }, history: { share: true }, token: 'private-data',
+    });
+    writeFile(src, raw);
+    writeFile(dst, '{"player":{"showNerdStats":false}}');
+    const item = previewMigration(paths).items.find((entry) => entry.id === 'settings');
+    expect(item?.selectedByDefault).toBe(false);
+    expect(item?.preferences).toEqual({
+      showNerdStats: true, automixBars: 8, crossfadeSec: 6,
+      motion: false, motionQuality: 'high', offsetMs: -500, preferSyllables: true,
+    });
+    expect(runMigration(paths, ['settings']).summary.skippedExisting).toBe(1);
+    expect(readFileSync(dst, 'utf8')).toBe('{"player":{"showNerdStats":false}}');
+    expect(readFileSync(src, 'utf8')).toBe(raw);
+  });
+
+  it('uses the newest valid source and ignores malformed or unsupported settings', () => {
+    const src = join(paths.sourceAppRoot, 'config', 'settings.json');
+    const fallback = join(paths.sourceUserData, 'config', 'settings.json');
+    writeFile(src, '{"spotify":{"canvas":true}}');
+    writeFile(fallback, JSON.stringify({
+      player: { automixBars: 999, crossfadeSec: -1, showNerdStats: 'true' },
+      spotify: { canvas: false }, apple: { motionQuality: 'private-url', motion: 1 },
+      lyrics: { offsetMs: 999999, preferSyllables: [] },
+    }));
+    setMtime(src, 1_700_000_000_000);
+    setMtime(fallback, 1_800_000_000_000);
+    expect(previewMigration(paths).items[0]?.preferences).toEqual({ canvas: false });
+  });
 });

@@ -1,3 +1,4 @@
+import type { ImportablePreferences } from '@bitchord/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type { ConnectEvent, ConnectSnapshot, SessionMessage } from '@bitchord/shared/connect';
 import type { Track } from '@/data/music/types';
@@ -319,6 +320,7 @@ export interface MigrationExcludedItem {
 }
 
 export interface MigrationPreviewItem {
+  preferences?: ImportablePreferences;
   id: MigrationItemId;
   label: string;
   kind: 'file' | 'directory';
