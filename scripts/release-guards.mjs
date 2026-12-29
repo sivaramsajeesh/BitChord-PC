@@ -341,28 +341,27 @@ export function validateEnvironmentProtection({
   if (!reviewerRule || !Array.isArray(reviewerRule.reviewers) || reviewerRule.reviewers.length < 1) {
     throw new Error(`Environment "${expectedName}" must require at least 1 reviewer.`);
   }
-  const policy = environment.deployment_branch_policy;
-  if (!isPlainObject(policy) || (policy.custom_branch_policies !== true && policy.protected_branches !== true)) {
-    throw new Error(`Environment "${expectedName}" must restrict deployment branches.`);
+  for (const entry of reviewerRule.reviewers) {
+    if (!isPlainObject(entry) || !['User', 'Team'].includes(entry.type) || !isPositiveSafeInt(entry.reviewer?.id)) {
+      throw new Error('Invalid required reviewer identity.');
+    }
   }
-  if (policy.custom_branch_policies === true && customBranchPolicies !== undefined) {
-    const policies = unwrapPaginatedArray(customBranchPolicies, 'customBranchPolicies');
-    let matchesExpected = false;
-    for (let i = 0; i < policies.length; i++) {
-      const entry = policies[i];
-      if (typeof entry.name !== 'string' || entry.name.length === 0) {
-        throw new Error(`customBranchPolicies[${i}] is missing a valid name.`);
-      }
-      if (entry.name.includes('*')) {
-        throw new Error(`Environment "${expectedName}" allows wildcard branch pattern "${entry.name}".`);
-      }
-      if (entry.name === expectedBranch && (entry.type === undefined || entry.type === 'branch')) {
-        matchesExpected = true;
-      }
-    }
-    if (!matchesExpected) {
-      throw new Error(`Environment "${expectedName}" custom branch policies do not allow "${expectedBranch}".`);
-    }
+  const policy = environment.deployment_branch_policy;
+  if (!isPlainObject(policy) || policy.custom_branch_policies !== true || policy.protected_branches !== false) {
+    throw new Error(`Environment "${expectedName}" must restrict deployments to the "${expectedBranch}" branch.`);
+  }
+  // gh api --paginate --slurp wraps each response object in an outer array.
+  // Exactly one rule can only occupy one page. Reject partial or extra pages.
+  const page = Array.isArray(customBranchPolicies) && customBranchPolicies.length === 1
+    ? customBranchPolicies[0] : null;
+  if (!isPlainObject(page) || page.total_count !== 1 ||
+      !Array.isArray(page.branch_policies) || page.branch_policies.length !== 1) {
+    throw new Error(`Expected one deployment branch policy for "${expectedBranch}".`);
+  }
+  const entry = page.branch_policies[0];
+  if (!isPlainObject(entry) || !isPositiveSafeInt(entry.id) || entry.name !== expectedBranch ||
+      (entry.type !== undefined && entry.type !== 'branch')) {
+    throw new Error(`Require the exact "${expectedBranch}" branch policy without wildcards or tags.`);
   }
   return {
     ok: true,

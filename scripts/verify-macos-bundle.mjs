@@ -350,7 +350,13 @@ export function verifyAppBundle({ appPath, arch, allowNonAdhoc = false, mainExec
 
       const relPath = relative(resolvedApp, fullPath);
       const kind = classifyCandidate(relPath);
-      if (!kind || !hasMachOMagic(fullPath)) continue;
+      if (!kind) continue;
+      // A damaged header must not hide a known binary. Only ignore non-executable
+      // sidecars beside the helper, never the helper named for its .app bundle.
+      if (kind === 'helper' && !(stat.mode & 0o111)) {
+        const bundleName = basename(resolve(dir, '../..'), '.app');
+        if (name !== bundleName && !hasMachOMagic(fullPath)) continue;
+      }
 
       try {
         const check = verifyMachOFile(fullPath, arch, { allowNonAdhoc });

@@ -180,12 +180,21 @@ describe('.github/workflows/stability.yml structural invariants', () => {
     const collisionStep = preflightSteps.find((s) => s.id === 'collision');
     assert.equal(collisionStep.if, "steps.trigger.outputs.release_requested == 'true'");
     assert.match(collisionStep.run, /release-guards\.mjs validate-version/);
-    assert.match(collisionStep.run, /\/environments\/stability-release/);
-    assert.match(collisionStep.run, /release-guards\.mjs check-environment/);
+    assert.match(collisionStep.run, /bash scripts\/check-release-environment\.sh/);
     assert.match(collisionStep.run, /HTTP 404/);
     assert.match(collisionStep.run, /refs\/tags\/v/);
     assert.match(collisionStep.run, /gh api --paginate --slurp "\/repos\/\$\{GITHUB_REPOSITORY\}\/releases\?per_page=100"/);
     assert.match(collisionStep.run, /release-guards\.mjs preflight/);
+  });
+
+  it('checks parent history twice and rechecks environment policy before writing', () => {
+    for (const job of [stability.jobs.preflight, stability.jobs.publish]) {
+      const checkout = job.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
+      assert.equal(checkout.with['fetch-depth'], 2);
+    }
+    const run = stability.jobs.publish.steps.find((s) => s.run?.includes('gh release create')).run;
+    const guard = run.indexOf('bash scripts/check-release-environment.sh');
+    assert.ok(guard >= 0 && guard < run.search(/gh release create|gh api --method/));
   });
 
   it('uses per-target verification, read-only verify bundle, and safe selective draft recovery in publish', () => {

@@ -73,14 +73,15 @@ Create the **`stability-release`** environment in GitHub **Settings → Environm
 
 1. **Required reviewers:** Add at least one maintainer reviewer (mandatory — `check-environment` fails if absent or empty).
 2. **Wait timer:** Optional (e.g. `5` minutes) for an extra abort window before upload/publish.
-3. **Deployment branches and tags:** Enable **Selected branches and tags** (`custom_branch_policies: true`) with exact rule **`stability`** (wildcard `*` is rejected by `check-environment`).
-4. **Token read-access caveat:** `preflight` queries `/repos/${GITHUB_REPOSITORY}/environments/stability-release` with `github.token`. If the repository's default token cannot read environment protection metadata (HTTP 403/404), **`preflight` fails closed by design** — verify permissions or provide a scoped read-only check before triggering a release.
+3. **Deployment branches and tags:** Enable **Selected branches and tags** (`custom_branch_policies: true`) with only the exact branch **`stability`**. Extra rules, tags and unrestricted protected-branch selection fail validation.
+4. **Policy recheck.** Both preflight and publish call `scripts/check-release-environment.sh`. The latter checks again before any draft changes. The [policy endpoint](https://docs.github.com/en/rest/deployments/branch-policies#list-deployment-branch-policies) returns an object with `total_count` and `branch_policies` per page. With `gh api --paginate --slurp`, exactly one page with one rule is expected. Reviewers must be users or teams with valid numeric IDs. GitHub enforces the actual approval.
+5. **Token read-access caveat:** `preflight` queries `/repos/${GITHUB_REPOSITORY}/environments/stability-release` with `github.token`. If the repository's default token cannot read environment protection metadata (HTTP 403/404), **`preflight` fails closed by design** — verify permissions or provide a scoped read-only check before triggering a release.
 
 ---
 
 ## 6. Remaining Risks & Release-Readiness Assessment
 
-- **Ready for review/merge into `stability` (CI hardening only).** Not yet executed on a live GitHub Actions release run.
+- **Local review candidate.** Not yet executed on a live GitHub Actions release run.
 - **Unsigned / ad-hoc binaries:** Windows NSIS and Linux DEB/AppImage are unsigned; macOS DMGs are ad-hoc signed and unnotarized.
 - **Unverified native runtime behavior:** Side-by-side upstream/fork install & uninstall, live `<MigrationCard />` profile testing, physical-phone Connect pairing/clocking, native macOS launch/Gatekeeper, and Windows WASAPI Exclusive hardware playback remain untested.
 - **Published prereleases remain immutable:** Never overwrite `v1.12.0-stability.1` (`2833aa9`) or `v1.12.0-stability.2` (`49e1a6b`).
@@ -97,12 +98,10 @@ node --test \
   scripts/verify-macos-bundle.test.mjs \
   scripts/verify-release-workflow.test.mjs
 
-# 2. Integrate into stability (do NOT touch main or stability-validate/ci-check)
-git -C /path/to/BitChord-PC checkout stability
-git -C /path/to/BitChord-PC merge --no-ff ci/release-hardening
-
-# 3. Remove the temporary worktree once integrated
-git -C /path/to/BitChord-PC worktree remove /home/sivaram/Documents/Codex/2026-12-29/fork/work/antigravity-release-hardening
+# 2. Inspect the candidate without changing stability
+git diff --check origin/stability...HEAD
+git diff --stat origin/stability...HEAD
+git merge-tree --write-tree origin/stability HEAD
 ```
 
-Triggering an authorized `1.12.0-stability.3` prerelease requires: (1) configuring the `stability-release` GitHub Environment above, (2) confirming `v1.12.0-stability.3` does not exist on `origin`, (3) pushing a non-merge commit touching `.github/workflows/stability.yml` with exact subject `release(stability): v1.12.0-stability.3` (or dispatching `workflow_dispatch` once on `main`), and (4) approving `publish` after `preflight`, `package`, and `verify` pass.
+Keep the working branch isolated until integration is authorized. Publication requires a separate decision.

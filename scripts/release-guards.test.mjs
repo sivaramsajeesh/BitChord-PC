@@ -370,17 +370,90 @@ describe('Defect B — strict GitHub API schema validation', () => {
 describe('Defect D — environment protection validation', () => {
   const validEnv = {
     name: 'stability-release',
-    protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { login: 'owner' } }] }],
+    protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { id: 1, login: 'owner' } }] }],
     deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
   };
 
-  it('accepts a protected environment allowing stability without wildcards', () => {
+  const rule = { id: 1, name: 'stability', type: 'branch' };
+  const pages = (...rules) => [{ total_count: rules.length, branch_policies: rules }];
+  const withReviewer = (reviewer) => ({
+    ...validEnv,
+    protection_rules: [{ type: 'required_reviewers', reviewers: [reviewer] }],
+  });
+
+  it('accepts the gh --paginate --slurp response for a single stability branch rule', () => {
     const res = validateEnvironmentProtection({
       environment: validEnv,
-      customBranchPolicies: [{ name: 'stability', type: 'branch' }],
+      customBranchPolicies: pages(rule),
     });
     assert.equal(res.ok, true);
     assert.equal(res.reviewerCount, 1);
+  });
+
+  it('checks the actual shell guard with offline gh responses and propagates API errors', () => {
+    const run = (policies, fail = '') => spawnSync('bash', ['-c', `
+      gh() {
+        case "$*" in
+          "api /repos/$GITHUB_REPOSITORY/environments/stability-release")
+            [[ "$FAIL" != env ]] || return 22
+            echo "$ENV_JSON" ;;
+          "api --paginate --slurp /repos/$GITHUB_REPOSITORY/environments/stability-release/deployment-branch-policies")
+            [[ "$FAIL" != policy ]] || return 23
+            echo "$POLICY_JSON" ;;
+          *) return 99 ;;
+        esac
+      }
+      source scripts/check-release-environment.sh
+    `], {
+      cwd: fileURLToPath(new URL('../', import.meta.url)),
+      env: { PATH: process.env.PATH, RUNNER_TEMP: tempRoot, GITHUB_REPOSITORY: REPO,
+        ENV_JSON: JSON.stringify(validEnv), POLICY_JSON: JSON.stringify(policies), FAIL: fail },
+    }).status;
+    assert.equal(run(pages(rule)), 0);
+    assert.equal(run(pages(rule), 'env'), 22);
+    assert.equal(run(pages(rule), 'policy'), 23);
+    assert.equal(run(pages(rule, { ...rule, id: 2, name: 'main' })), 1);
+  });
+
+  it('accepts a team reviewer and a legacy policy without a type', () => {
+    const result = validateEnvironmentProtection({
+      environment: withReviewer({ type: 'Team', reviewer: { id: 42 } }),
+      customBranchPolicies: pages({ id: 2, name: 'stability' }),
+    });
+    assert.equal(result.ok, true);
+  });
+
+  it('rejects malformed reviewers even with a restricted deployment branch', () => {
+    for (const reviewer of [null, {}, { type: 'User' }, { type: 'Team', reviewer: { id: 0 } },
+      { type: 'Other', reviewer: { id: 1 } }, { type: 'User', reviewer: { id: '1' } }]) {
+      assert.throws(
+        () => validateEnvironmentProtection({ environment: withReviewer(reviewer), customBranchPolicies: pages(rule) }),
+        /reviewer/i,
+      );
+    }
+  });
+
+  it('rejects missing, malformed, inconsistent and overly broad policy responses', () => {
+    const main = { ...rule, id: 2, name: 'main' };
+    const tag = { ...rule, id: 3, type: 'tag' };
+    for (const customBranchPolicies of [
+      undefined, null, [], [null], [{}], [rule], [[rule]], pages(),
+      [{ total_count: 1, branch_policies: null }],
+      [{ total_count: 2, branch_policies: [rule] }],
+      [{ total_count: '1', branch_policies: [rule] }],
+      [{ total_count: 1, branch_policies: [rule, main] }],
+      [{ total_count: 2, branch_policies: [rule] }, { total_count: 2, branch_policies: [main] }],
+      pages(null), pages(tag), pages(rule, tag), pages(rule, main),
+    ]) {
+      assert.throws(
+        () => validateEnvironmentProtection({ environment: validEnv, customBranchPolicies }),
+        /stability|policy|policies|branch/i,
+        JSON.stringify(customBranchPolicies),
+      );
+    }
+    assert.throws(() => validateEnvironmentProtection({
+      environment: { ...validEnv, deployment_branch_policy: { protected_branches: true, custom_branch_policies: false } },
+    }), /stability|policy|policies|branch/i);
   });
 
   it('rejects missing environment, missing reviewers, empty reviewers, unrestricted branches, and wildcards', () => {
@@ -393,21 +466,21 @@ describe('Defect D — environment protection validation', () => {
     );
     assert.throws(
       () => validateEnvironmentProtection({ environment: { ...validEnv, deployment_branch_policy: null } }),
-      /restrict/i,
+      /restrict|stability|policy|policies|branch/i,
     );
     assert.throws(
       () =>
         validateEnvironmentProtection({
           environment: { ...validEnv, deployment_branch_policy: { protected_branches: false, custom_branch_policies: false } },
         }),
-      /restrict/i,
+      /restrict|stability|policy|policies|branch/i,
     );
     assert.throws(
-      () => validateEnvironmentProtection({ environment: validEnv, customBranchPolicies: [{ name: '*', type: 'branch' }] }),
-      /wildcard/i,
+      () => validateEnvironmentProtection({ environment: validEnv, customBranchPolicies: pages({ ...rule, name: '*' }) }),
+      /stability|policy|policies|branch/i,
     );
     assert.throws(
-      () => validateEnvironmentProtection({ environment: validEnv, customBranchPolicies: [{ name: 'main', type: 'branch' }] }),
+      () => validateEnvironmentProtection({ environment: validEnv, customBranchPolicies: pages({ ...rule, name: 'main' }) }),
       /stability/i,
     );
   });
@@ -516,14 +589,20 @@ describe('release-guards CLI', () => {
       envFile,
       JSON.stringify({
         name: 'stability-release',
-        protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User' }] }],
+        protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { id: 1 } }] }],
         deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
       }),
     );
-    writeFileSync(polFile, JSON.stringify([{ name: 'stability', type: 'branch' }]));
+    writeFileSync(polFile, JSON.stringify([{ total_count: 1, branch_policies: [{ id: 1, name: 'stability', type: 'branch' }] }]));
     assert.equal(
       spawnSync(process.execPath, [SCRIPT_PATH, 'check-environment', '--env-json', envFile, '--branch-policies-json', polFile]).status,
       0,
+    );
+
+    writeFileSync(polFile, JSON.stringify([{ total_count: 2, branch_policies: [{ id: 1, name: 'stability', type: 'branch' }] }]));
+    assert.equal(
+      spawnSync(process.execPath, [SCRIPT_PATH, 'check-environment', '--env-json', envFile, '--branch-policies-json', polFile]).status,
+      1,
     );
 
     const releasesFile = join(tempRoot, 'releases.json');

@@ -225,6 +225,28 @@ describe('verify-macos-bundle', () => {
     );
   });
 
+  it('rejects corrupt nested binaries even when no Mach-O magic remains', () => {
+    for (const [relativePath, contents] of [
+      ['Frameworks/BitChord Helper.app/Contents/MacOS/BitChord Helper', ''],
+      ['Frameworks/Sample.framework/Versions/A/Sample', 'bad'],
+      ['Frameworks/libaudio.dylib', 'invalid header'.repeat(4)],
+      ['Resources/app.asar.unpacked/out/native.node', 'bad'],
+    ]) {
+      const appPath = buildTestAppBundle(mkdtempSync(join(tempRoot, 'corrupt-')));
+      writeFileSync(join(appPath, 'Contents', relativePath), contents);
+      for (const allowNonAdhoc of [false, true]) {
+        assert.throws(() => verifyAppBundle({ appPath, arch: 'arm64', allowNonAdhoc }),
+          (error) => error.message.includes(relativePath) && /Mach-O/.test(error.message));
+      }
+    }
+  });
+
+  it('ignores ordinary non-executable files beside helper binaries', () => {
+    const appPath = buildTestAppBundle(tempRoot);
+    writeFileSync(join(appPath, 'Contents/Frameworks/BitChord Helper.app/Contents/MacOS/NOTICE.txt'), 'notice');
+    assert.equal(verifyAppBundle({ appPath, arch: 'arm64' }).binariesChecked, 5);
+  });
+
   it('fails closed when app.asar is missing or empty', () => {
     const missing = buildTestAppBundle(mkdtempSync(join(tempRoot, 'no-asar-')), { createAsar: false });
     assert.throws(() => verifyAppBundle({ appPath: missing, arch: 'arm64' }), /app\.asar/i);

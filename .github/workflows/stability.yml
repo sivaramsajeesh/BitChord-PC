@@ -113,15 +113,7 @@ jobs:
             --version "$VERSION" \
             --require-prerelease
 
-          # Fail closed if the stability-release environment or its protections cannot be verified.
-          gh api "/repos/${GITHUB_REPOSITORY}/environments/stability-release" > "$RUNNER_TEMP/environment.json"
-          custom_policies=$(node -e "const e=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); console.log(e.deployment_branch_policy?.custom_branch_policies === true ? 'true' : 'false')" "$RUNNER_TEMP/environment.json")
-          env_args=(--env-json "$RUNNER_TEMP/environment.json" --name stability-release --expected-branch stability)
-          if [[ "$custom_policies" == "true" ]]; then
-            gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/environments/stability-release/deployment-branch-policies" > "$RUNNER_TEMP/branch-policies.json"
-            env_args+=(--branch-policies-json "$RUNNER_TEMP/branch-policies.json")
-          fi
-          node scripts/release-guards.mjs check-environment "${env_args[@]}"
+          bash scripts/check-release-environment.sh
 
           set +e
           gh api "/repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" > "$RUNNER_TEMP/tag-ref.json" 2> "$RUNNER_TEMP/tag-ref.err"
@@ -412,6 +404,7 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - uses: actions/setup-node@v5
         with:
@@ -512,6 +505,8 @@ jobs:
             "artifacts/SHA256SUMS"
           )
 
+          # Recheck after packaging and environment approval, before the first write.
+          bash scripts/check-release-environment.sh
           mode=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).mode)" "$RUNNER_TEMP/preflight.json")
           if [[ "$mode" == "create-draft" ]]; then
             gh release create "$tag" \
