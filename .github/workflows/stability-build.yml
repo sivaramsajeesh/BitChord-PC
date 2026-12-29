@@ -1,6 +1,11 @@
 name: Stability build (read-only)
-# Manual, non-publishing validation build for the BitChord Stability fork.
-# Never creates tags or releases and never modifies repository contents.
+# Manual and validation-branch build for the BitChord Stability fork.
+# Never creates releases, never modifies repository contents, and never signs.
+#
+# Note on workflow_dispatch: GitHub indexes workflow_dispatch in the Actions UI
+# and API only after this file exists on the default branch (main). Until then,
+# push a disposable commit to a `stability-validate/<name>` branch to run this
+# build-only workflow without modifying main or triggering stability.yml.
 on:
   workflow_dispatch:
     inputs:
@@ -9,6 +14,9 @@ on:
         type: boolean
         required: false
         default: true
+  push:
+    branches:
+      - 'stability-validate/**'
 
 permissions:
   contents: read
@@ -24,11 +32,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: linux }
-          - { os: windows-latest, target: win }
-          - { os: macos-latest, target: mac }
+          - { os: ubuntu-latest, target: linux, timeout_minutes: 30 }
+          - { os: windows-latest, target: win, timeout_minutes: 40 }
+          # macos-15 is explicit Apple Silicon (arm64); macos-14 retired Nov 2, 2026.
+          # Use macos-15-intel as an x86_64 runner alternative when needed.
+          - { os: macos-15, target: mac, timeout_minutes: 25 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     defaults:
       run:
         shell: bash
@@ -45,6 +55,19 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: Resolve CI validation version
+        run: |
+          set -euo pipefail
+          base_version=$(node -p "require('./desktop/package.json').version")
+          short_sha="${GITHUB_SHA::7}"
+          build_version="${base_version}-ci.${short_sha}"
+          if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-ci\.[0-9a-f]{7}$ ]]; then
+            echo "::error::Invalid BUILD_VERSION: $build_version"
+            exit 1
+          fi
+          echo "BUILD_VERSION=$build_version" >> "$GITHUB_ENV"
+          echo "Resolved CI build version: $build_version"
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -52,15 +75,15 @@ jobs:
         run: pnpm --filter @bitchord/extension postinstall
 
       - name: Typecheck
-        if: runner.os == 'Linux' && inputs.run_tests
+        if: matrix.target == 'linux' && (github.event_name == 'push' || inputs.run_tests)
         run: pnpm typecheck
 
       - name: Test
-        if: runner.os == 'Linux' && inputs.run_tests
+        if: matrix.target == 'linux' && (github.event_name == 'push' || inputs.run_tests)
         run: pnpm test
 
       - name: Install Node headers for native audio engine
-        if: runner.os == 'Windows'
+        if: matrix.target == 'win'
         run: npx --yes node-gyp install
 
       - name: Build desktop and renderer
@@ -70,56 +93,108 @@ jobs:
           BITCHORD_UPDATE_REPO: sivaramsajeesh/BitChord-PC
           BITCHORD_UPDATE_CHANNEL: disabled
         run: |
+          set -euo pipefail
+          npm --prefix desktop pkg set version="$BUILD_VERSION"
           pnpm --dir desktop build:app
-          if [[ "$RUNNER_OS" == Windows ]]; then test -s desktop/out/wasapi_exclusive.node; fi
+          if [[ "${{ matrix.target }}" == win ]]; then test -s desktop/out/wasapi_exclusive.node; fi
 
       - name: Package installers (unsigned, no publish)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --${{ matrix.target }} --publish never
 
-      - name: Upload installer artifact
+      - name: Verify produced target installers
+        run: |
+          set -euo pipefail
+          node scripts/verify-stability-artifacts.mjs \
+            --dir desktop/release \
+            --target "${{ matrix.target }}" \
+            --expected-version "$BUILD_VERSION" \
+            --allow-builder-extras
+
+      - name: Upload Linux installers
+        if: matrix.target == 'linux'
         uses: actions/upload-artifact@v6
         with:
-          name: stability-build-${{ matrix.target }}
+          name: stability-build-linux
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
           path: |
-            desktop/release/BitChord-Stability-*-win-x64.exe
-            desktop/release/BitChord-Stability-*-linux-amd64.deb
-            desktop/release/BitChord-Stability-*-linux-x86_64.AppImage
-            desktop/release/BitChord-Stability-*-mac-arm64.dmg
-            desktop/release/BitChord-Stability-*-mac-x64.dmg
+            desktop/release/BitChord-Stability-${{ env.BUILD_VERSION }}-linux-amd64.deb
+            desktop/release/BitChord-Stability-${{ env.BUILD_VERSION }}-linux-x86_64.AppImage
+
+      - name: Upload Windows installer
+        if: matrix.target == 'win'
+        uses: actions/upload-artifact@v6
+        with:
+          name: stability-build-win
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            desktop/release/BitChord-Stability-${{ env.BUILD_VERSION }}-win-x64.exe
+
+      - name: Upload macOS installers
+        if: matrix.target == 'mac'
+        uses: actions/upload-artifact@v6
+        with:
+          name: stability-build-mac
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            desktop/release/BitChord-Stability-${{ env.BUILD_VERSION }}-mac-arm64.dmg
+            desktop/release/BitChord-Stability-${{ env.BUILD_VERSION }}-mac-x64.dmg
 
   checksums:
     name: Verify artifacts and checksums
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Resolve CI validation version
+        run: |
+          set -euo pipefail
+          base_version=$(node -p "require('./desktop/package.json').version")
+          short_sha="${GITHUB_SHA::7}"
+          build_version="${base_version}-ci.${short_sha}"
+          if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-ci\.[0-9a-f]{7}$ ]]; then
+            echo "::error::Invalid BUILD_VERSION: $build_version"
+            exit 1
+          fi
+          echo "BUILD_VERSION=$build_version" >> "$GITHUB_ENV"
+
       - name: Download build artifacts
         uses: actions/download-artifact@v7
         with:
           pattern: stability-build-*
-          path: installers
+          path: artifacts/installers
           merge-multiple: true
 
-      - name: Verify expected files and generate SHA256SUMS
-        working-directory: installers
+      - name: Verify exact 5 installers and generate SHA256SUMS
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          for pattern in \
-            'BitChord-Stability-*-win-x64.exe' \
-            'BitChord-Stability-*-mac-arm64.dmg' \
-            'BitChord-Stability-*-mac-x64.dmg' \
-            'BitChord-Stability-*-linux-amd64.deb' \
-            'BitChord-Stability-*-linux-x86_64.AppImage'; do
-            files=( $pattern )
-            [[ ${#files[@]} == 1 ]] && test -s "${files[0]}" || { echo "::error::Expected exactly 1 non-empty file matching $pattern, found ${#files[@]}"; exit 1; }
-          done
-          sha256sum -- * > SHA256SUMS
-          sha256sum -c SHA256SUMS
+          node scripts/verify-stability-artifacts.mjs \
+            --dir artifacts/installers \
+            --expected-version "$BUILD_VERSION" \
+            --out artifacts/SHA256SUMS
+          node scripts/verify-stability-artifacts.mjs \
+            --dir artifacts/installers \
+            --check artifacts/SHA256SUMS \
+            --expected-version "$BUILD_VERSION"
+          (cd artifacts/installers && sha256sum -c ../SHA256SUMS)
 
       - name: Upload SHA256SUMS artifact
         uses: actions/upload-artifact@v6
@@ -127,4 +202,4 @@ jobs:
           name: stability-build-SHA256SUMS
           if-no-files-found: error
           retention-days: 7
-          path: installers/SHA256SUMS
+          path: artifacts/SHA256SUMS
