@@ -1,6 +1,6 @@
 # BitChord PC stability fork · Engineering handover
 
-Updated after the 29 December 2026 publication. Read [agent.md](agent.md) first and use [todo.md](todo.md) for prioritized acceptance checks. The tested application baseline is `49e1a6b`. The documentation commit that contains this refresh changes only the three handoff files.
+Updated 29 December 2026 after build-only validation. Read [agent.md](agent.md) first. The published baseline remains `49e1a6b`. The latest validated build is `b6373e2`. The subsequent handoff refresh changes only these three Markdown files.
 
 ## 1. Product and scope
 
@@ -15,11 +15,27 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) | Personal fork, `origin/stability`. [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) is upstream. Original base was upstream v1.12 at `8d66c75`. |
 | [First prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Tag `v1.12.0-stability.1` at `2833aa9`. Packaged `81a0cd7` with the initial fixes from `281097c`. The release tag differed from the packaged source only in workflow code. |
 | [Second prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) | Tag `v1.12.0-stability.2` and all five package checkouts point to `49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44`. Embedded version `1.12.0-stability.2-ci.49e1a6b`. |
-| Documentation baseline | `stability` had `853c6b9` and local `ea3ad8e`, followed by this local commit (`desktop/src/updates.ts`, `desktop/src/updates.test.ts`, `.github/workflows/stability-build.yml`, `agent.md`, `handover.md`, `todo.md`; not pushed). Both published tags (`v1.12.0-stability.1` at `2833aa9` and `v1.12.0-stability.2` at `49e1a6b`) remain immutable. |
+| Validated baseline | Six commits after `853c6b9` landed through `8fe0ab7`. The three fixes from `stability-validate/ci-check` fast-forwarded `stability` to `b6373e2`. The release workflow and both prereleases were unchanged. |
 
-### Commit map
+### Changes after stability.2
 
-GitHub's connector recreated the four local commits because local Git had no push credentials. The file tree SHA matched for each pair. The integration checkout retained the original series on `stability-local-7c37ab2`. Avoid cherry-picking those changes twice.
+| Fork commit | Change |
+|---|---|
+| `14570bb` | Migration card tests and empty model directory coverage |
+| `beda88b` | Fail-closed updater and initial validation workflow |
+| `7b6a500` | Retain import result labels and show refresh progress |
+| `34eed17` | Preserve imported models during startup and skip unsafe or incomplete copies |
+| `c368a29` | Explicit first-launch preference import and regression tests |
+| `8fe0ab7` | Read-only validation matrix, CI version stamp and installer verifier |
+| `b05f682` | Accept only matching platform icon cache directories during builder staging |
+| `c10d895` | Opt-in Linux cross-packaging for both Mac architectures |
+| `b6373e2` | Disable implicit pnpm caching in the Node-only checksum job |
+
+The original six local commits are preserved on `stability-local-c47ceec`. GitHub recreated their metadata and each corresponding Git tree matched. Use fork IDs for future work. Avoid replaying the older local copies.
+
+### Earlier release commit map
+
+GitHub's connector also recreated the four local commits for stability.2. The file tree SHA matched for each pair. The original series remains on `stability-local-7c37ab2`.
 
 | Published on stability | Original local ID | Scope |
 |---|---|---|
@@ -65,7 +81,7 @@ git diff --name-only 49e1a6b HEAD
 | desktop/src/scrobble.ts, scrobbleCore.ts, signOut.ts, addons.ts | Account integration, scrobble delivery and state, sign-out cleanup and add-on handling |
 | desktop/src/updateRelease.ts, updates.ts, app/src/shell/UpdateDialog.tsx | Release source and version comparison, platform selection, download verification, installation and UI |
 | desktop/scripts/dev.mjs, build.mjs, desktop/electron-builder.yml | Local Vite/Electron launcher, output bundles and renderer copying, installer formats, identity and targets |
-| .github/workflows/{checks,desktop,stability}.yml | General checks, upstream release process and fork prerelease process. Review actual triggers before dispatching. |
+| .github/workflows/{checks,desktop,stability,stability-build}.yml | General checks, upstream packaging, fork publication and read-only fork validation respectively. |
 | desktop/src/appIdentity.ts, desktop/electron-builder.stability.yml, desktop/build/installer.stability.nsh | Runtime profile and product identity, packaging overrides and fork-specific NSIS behavior |
 | desktop/src/migration.ts, app/src/pages/SettingsPage.tsx | Preview, selection, copying, per-item outcomes and the migration UI. Main and preload connect the two layers. |
 
@@ -96,7 +112,7 @@ Most product features above pre-existed. The application patch focused on failur
 
 **Identity and installer.** `appIdentity.ts` resolves the build flavor. An invalid explicit flavor fails the build. `main.ts` sets the fork's name and userData before the single-instance lock. The profile is `BitChord Stability`, or `BitChord Stability Dev` in development. The development Music root is `BitChord-Stability-Dev`. Windows and tray labels use the resolved identity. The packaging override uses `io.github.sivaramsajeesh.bitchord-stability`, Linux executable `bitchord-stability` and the `BitChord-Stability-` artifact prefix. The NSIS include omits the legacy upstream uninstall hook. Upstream packaging files remain intact. Connect discovery still uses `_bitchord._tcp`.
 
-**Opt-in migration.** The first prerelease shared upstream locations. An empty new library can mean media remains in the old directory. Back up both profiles before manual testing. When data is detected, **Settings → Import from Upstream BitChord** previews preferences and model sizes. **Copy Selected** invokes sender-checked, fork-only IPC. The importer copies settings, allowlisted non-secret tray/audio preferences and selected models, skips existing destinations and reports per-item outcomes. It leaves originals, songs, artwork, lyrics, cookies, credentials, pairing keys, playback state and update caches alone. Users may separately copy their own media and refresh Downloads. Sign-in and pairing may be required again.
+**Opt-in migration.** The first prerelease shared upstream locations. An empty new library can mean media remains in the old directory. Back up both profiles before manual testing. When data is detected, **Settings → Import from Upstream BitChord** previews preferences and model sizes. **Copy Selected** invokes sender-checked, fork-only IPC. The current importer applies individual app preferences via **Review settings**. **Copy Selected** copies allowlisted non-secret tray/audio preferences and selected models, skips existing destinations and reports per-item outcomes. It leaves originals, songs, artwork, lyrics, cookies, credentials, pairing keys, playback state and update caches alone. Users may separately copy their own media and refresh Downloads. Sign-in and pairing may be required again.
 
 **Download consistency.** `download.ts` guards against stale existence checks, late removal results and old disk listings. Failed removals stay indexed. A linked video ID wins over a duplicate disk ID. Disk-only artist edits refresh names and unrelated album IDs are dropped. `downloads.ts` preserves shared sidecars until the last audio format disappears and avoids deleting them when enumeration fails. The integration pass found hardcoded upstream paths in the deletion prompt. Main passes the resolved Music folder through preload and `DesktopApi` to `DownloadsPage.tsx` and the YouTube playback error message.
 
@@ -183,16 +199,21 @@ Outputs include `desktop/out`, `desktop/renderer` and `desktop/release`. For an 
 | **Total** | **641 passed in 102 files, 0 failed, 0 skipped**. The extension is typechecked. It has no separate Vitest suite in this count. |
 | Build | Fork renderer, Electron main and preload built locally. Unpacked Linux packaging and archive verification passed. The Windows CI job checked the native module. See section 7 for the five release packages. |
 
-The documentation refresh after `49e1a6b` reran the 22 desktop identity, path and migration tests and the four Settings and Downloads page tests. Local commit `ea3ad8e` added 12 `MigrationCard` UI tests (`app/src/pages/SettingsPage.test.tsx`, 13/13 passing with non-fatal React `act(...)` stderr warnings) and 2 empty `models/` regression tests (`desktop/src/migration.test.ts`, 17/17 passing), plus `MigrationCard` hardening in `app/src/pages/SettingsPage.tsx` (655/655 passing).
+### Validation after stability.2
 
-The subsequent local commit added:
+[Actions run 52537133168](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52537133168) at `b6373e2` passed all four jobs. The CI version is `1.12.0-ci.b6373e2`. Linux passed typechecking and 670 tests (531 app, 135 desktop, 4 shared). The local workspace suite passed across 103 files, and the fork desktop build passed. The independent Node verifier suite passed 18/18 locally.
+
+The Windows x64 EXE, Linux amd64 DEB and x86_64 AppImage, and arm64 and x64 Mac DMGs passed per-target validation. The combined job enforced five nonempty regular files with matching versions, generated SHA256SUMS, rechecked it and reported five OK results with `sha256sum -c`. CI artifacts have seven-day retention. No tag or release was created.
+
 - **Fail-closed updater download integrity (`desktop/src/updates.ts`, `desktop/src/updates.test.ts`):** `startDownload()` rejects with `{ state: 'failed', message }` before creating `updates/`/`*.part` or calling `net.fetch` when `asset.sha256` is missing or `asset.size` is missing/non-positive/non-finite. Existing post-download byte-count and SHA-256 checks and `.part` cleanup remain intact. Upstream attribution links in `SettingsPage.tsx` (`COLOPHON_LINKS`) and `VersionNotesDialog.tsx` (`FALLBACK_BANNER`) were reviewed and intentionally preserved (`Open on GitHub` already routes to the fork releases page).
-- **Read-only build-only CI (`.github/workflows/stability-build.yml`):** `workflow_dispatch` only (`run_tests` default `true`), top-level `permissions: contents: read`, `pnpm/action-setup@v4` before `actions/setup-node@v5` (`node-version: 24`, `cache: pnpm`, reading `pnpm@12.11.2` from `package.json`), fork flavor + disabled updater + `electron-builder.stability.yml`, read-only `checksums` job, zero release/publish steps. PyYAML-validated locally; not yet dispatched remotely. `.github/workflows/stability.yml` remains untouched (`VERSION: 1.12.0-stability.1` still stale until an authorized release).
-- **Latest automated offline verification (Node v24.24.0, pnpm 11.25.0):** `pnpm typecheck` exited 0 across all 4 workspaces (`shared`, `desktop`, `app`, `extension`); Vitest passed **102/102 files, 659/659 tests, 0 failed, 0 skipped** (`app` 82/82, 527/527; `desktop` 19/19, 128/128 including `updates.test.ts` 6/6; `shared` 1/1, 4/4); `pnpm-lock.yaml` and `git diff --check` clean. Fresh fork `desktop build:app` exited 0 (`desktop/renderer/index.html` present; `desktop/out/main.cjs` verified for `stability`, fork repo, `disabled`, `BitChord Stability`, `io.github.sivaramsajeesh.bitchord-stability`, `BitChord-Stability`, and the missing SHA-256 error string).
-- **Isolated headless Linux Electron smoke + synthetic migration E2E (temp `HOME`/`XDG_*`, cleaned):** Electron launched with `--ozone-platform=headless --disable-gpu` for 9s (exit `124` timeout, no crash, zero app/IPC errors, zero update polling/prompts). Created `BitChord Stability` and `BitChord-Stability` with zero auto-copy; all 11 synthetic upstream SHA-256 hashes (including `updates/stale.exe`) stayed identical before and after migration. `previewMigration` found `settings` (`existsInTarget: true` because fresh startup wrote a 17 B `config/settings.json`), `desktop-prefs` (`102 B` sanitized), and `models` (`18 B`). First `runMigration` copied `desktop-prefs` (decoy `secretToken` stripped) and `models`, skipped existing `settings` (never overwritten), and left all excluded files absent; second run returned `skipped-existing` on all 3. *(Note: real first-launch creation of `config/settings.json` means subsequent `settings` import is safely skipped unless imported beforehand.)*
-- **Not proven by headless Linux smoke:** visible GUI rendering, GPU acceleration, tray/menu-bar icon & popup, audio/WASAPI Exclusive output, packaged AppImage/DEB/NSIS/DMG install/uninstall, dual-app GUI launch/lock coexistence, macOS DMG/codesign/Gatekeeper/Keychain, Windows DPAPI/registry/shortcuts, Linux `libsecret`/`.desktop`, remote GitHub Actions execution of `stability-build.yml`, and physical phone Connect testing.
+- **Workflow behavior** — `stability-build.yml` runs on pushes to `stability-validate/**` with read-only contents access. Manual dispatch depends on default-branch registration. Build jobs install pnpm before Node 24 cache setup. Publication remains separate.
+- **Failures and recovery** — [First attempt](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52535101536) rejected Windows `.icon-ico`. The verifier permits that directory on Windows and `.icon-icns` on Mac only with builder extras enabled. Combined checks stay strict. [Second attempt](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52535871177) passed Windows and Linux but native Mac capacity remained queued. On `stability-validate/ci-check` only, a push message containing `[cross-mac]` selects Ubuntu packaging for Mac. [Third attempt](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52536546856) packaged all five but setup-node tried to cache absent pnpm in checksums. Setting `package-manager-cache: false` there resolved it.
+- **Mac evidence** — checked main executable CPU types, ad-hoc signature page hashes, app.asar presence and 7-Zip DMG integrity. Nested signatures, Gatekeeper behavior, notarization and native launch remain open. Windows and Linux packages are unsigned. Treat [the original audit](docs/ci-stability-validation.md) as historical where it predates these fixes.
+- **First-launch recovery** — startup created settings.json before file migration. `desktop/src/migration.ts` now exposes ten validated preferences. `app/src/pages/PreferenceImport.tsx` shows only supported differences and applies selected fields through existing stores. It guards against remote playback and stale edits, attempts rollback on synchronous errors and supports undo while mounted. Credentials, custom endpoints and live volume are excluded. In a disposable Linux Electron profile, a 700 ms lyric offset and playback statistics survived restart. Unselected syllable timing stayed off and original bytes were unchanged. Raw IPC copy was blocked.
+- **Earlier smoke test** — synthetic migration preserved all 11 upstream file hashes and excluded private values. The earlier whole-file settings collision prompted the explicit import above.
+- **Remaining checks** — visible dual-app coexistence, tray, hardware playback, native install and uninstall, OS credential stores and physical phone synchronization. See [the work queue](todo.md).
 
-Minor non-blocking follow-ups: brief empty checklist during post-copy refresh and raw `item.id` in `MigrationCard` result rows (`SettingsPage.tsx`), stale `Music/BitChord/config` comments in `desktop/src/appPaths.ts`, non-fatal React `act(...)` stderr warnings in `SettingsPage.test.tsx`, and pre-existing upstream attribution links in `SettingsPage.tsx` / `VersionNotesDialog.tsx`.
+Run `node --test scripts/verify-stability-artifacts.test.mjs` separately from the workspace suite. The tests exercise child processes including sha256sum. A sandbox EPERM during subprocess startup cleared in an environment permitting local subprocesses.
 
 ### Reproduction evidence
 
@@ -254,6 +275,6 @@ Use the manifest from the same release as the selected installer. In a clean Lin
 
 ## 8. Resumption record
 
-Updater fail-closed integrity, read-only `.github/workflows/stability-build.yml`, and isolated headless Linux Electron smoke + synthetic migration E2E are complete locally on top of `ea3ad8e` (659/659 offline tests passing; not pushed or released). Resume with the remaining [§1 native OS / dual-app checks](todo.md#1-validate-migration-and-installation), [§2 reliability risks](todo.md#2-exercise-remaining-reliability-risks), and a remote dispatch of `stability-build.yml` under [§3 CI follow-ups](todo.md#3-prepare-a-repeatable-build). Keep both public prereleases (`2833aa9` and `49e1a6b`) intact.
+Inspect `git status -sb`, `git worktree list` and `git log --oneline -12`. Antigravity’s separate `ci/release-hardening` worktree was based on `b05f682` with pending changes during integration. Recheck its state and compare against current stability before review. Preserve unrelated edits and do not reapply the three CI fixes. Follow [native tests](todo.md#1-validate-migration-and-installation) and [release readiness](todo.md#3-prepare-a-repeatable-build). Keep both existing prereleases intact.
 
 The handover is repository-based. Neither a running agent session nor credentials were transferred. Both tools worked in separate checkouts. Fetch the current branch and compare source trees before integrating any outstanding local work. The earlier patches and source archives predate the public commit IDs.

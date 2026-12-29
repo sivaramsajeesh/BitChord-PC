@@ -1,6 +1,6 @@
 name: Stability build (read-only)
 # Manual and validation-branch build for the BitChord Stability fork.
-# Never creates releases, never modifies repository contents, and never signs.
+# Never creates releases, never modifies repository contents, and never uses release signing credentials.
 #
 # Note on workflow_dispatch: GitHub indexes workflow_dispatch in the Actions UI
 # and API only after this file exists on the default branch (main). Until then,
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build · ${{ matrix.os }}
+    name: Build · ${{ matrix.target }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +37,8 @@ jobs:
           # macos-15 is explicit Apple Silicon (arm64); macos-14 retired Nov 2, 2026.
           # Use macos-15-intel as an x86_64 runner alternative when needed.
           - { os: macos-15, target: mac, timeout_minutes: 25 }
-    runs-on: ${{ matrix.os }}
+    # A validation push can explicitly request Linux cross-packaging when native Macs are queued.
+    runs-on: ${{ matrix.target == 'mac' && github.ref == 'refs/heads/stability-validate/ci-check' && contains(github.event.head_commit.message, '[cross-mac]') && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     defaults:
       run:
@@ -98,10 +99,92 @@ jobs:
           pnpm --dir desktop build:app
           if [[ "${{ matrix.target }}" == win ]]; then test -s desktop/out/wasapi_exclusive.node; fi
 
-      - name: Package installers (unsigned, no publish)
+      - name: Package installers (no publish)
+        if: matrix.target != 'mac' || runner.os == 'macOS'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --${{ matrix.target }} --publish never
+
+      - name: Cross-package both macOS DMGs on Linux (ad-hoc, no notarization)
+        if: matrix.target == 'mac' && runner.os == 'Linux'
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          pnpm exec electron-builder --config electron-builder.stability.yml --mac dir --arm64 --x64 --publish never -c.mac.identity=null
+          mkdir -p "$RUNNER_TEMP/diskimage"
+          cd "$RUNNER_TEMP/diskimage"
+          curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o signing.tar.gz
+          echo 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  signing.tar.gz' | sha256sum -c -
+          tar -xzf signing.tar.gz --strip-components=1 apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign
+          go mod init local/build
+          go get github.com/leaanthony/dmg/dmg@v0.0.0-20260731075144-3d3581c3dfa3
+          cat > main.go <<'GO'
+          package main
+          import ("github.com/leaanthony/dmg/dmg"; "os")
+          func main() {
+            err := dmg.Build(dmg.Options{
+              VolumeName: "BitChord Stability",
+              OutputPath: os.Args[2],
+              Files: map[string]string{"BitChord Stability.app": os.Args[1]},
+              AddApplicationsSymlink: true,
+              Window: dmg.WindowConfig{X:200, Y:200, Width:540, Height:380},
+              Icon: dmg.IconConfig{Size:96, TextSize:12, GridSpace:100},
+              IconPositions: map[string]dmg.IconPosition{"BitChord Stability.app":{X:150,Y:180},"Applications":{X:390,Y:180}},
+            })
+            if err != nil { panic(err) }
+          }
+          GO
+          go mod verify
+          go build -o make-dmg .
+          root="$GITHUB_WORKSPACE/desktop"
+          for arch in arm64 x64; do
+            folder=mac-arm64
+            cpu=arm64
+            if [[ "$arch" == x64 ]]; then folder=mac; cpu=x86_64; fi
+            app="$root/release/$folder/BitChord Stability.app"
+            exe="$app/Contents/MacOS/BitChord Stability"
+            file "$exe" | grep "$cpu"
+            test -s "$app/Contents/Resources/app.asar"
+            ./rcodesign sign -e "$root/build/entitlements.mac.plist" "$app"
+            # Verify the ad-hoc CodeDirectory and each signed page. No CMS certificate is present.
+            python3 - "$exe" <<'PY'
+          import hashlib, struct, sys
+          data = open(sys.argv[1], "rb").read()
+          assert data[:4] == bytes.fromhex("cffaedfe")
+          pos = 32
+          for _ in range(struct.unpack_from("<I", data, 16)[0]):
+              cmd, size = struct.unpack_from("<II", data, pos)
+              if cmd == 0x1d:
+                  offset, length = struct.unpack_from("<II", data, pos + 8)
+                  break
+              pos += size
+          else:
+              raise ValueError("missing code signature")
+          sig = data[offset:offset+length]
+          magic, size, count = struct.unpack_from(">3I", sig)
+          assert magic == 0xfade0cc0 and size <= length
+          slots = dict(struct.iter_unpack(">II", sig[12:12+8*count]))
+          cd = sig[slots[0]:]
+          magic, size, version, flags, hashes, ident, special, pages, limit = struct.unpack_from(">9I", cd)
+          assert magic == 0xfade0c02 and flags & 2 and limit == offset
+          width, algo, _, shift = cd[36:40]
+          assert algo == 2 and width == 32 and 0 < shift <= 16
+          block = 1 << shift
+          assert pages == (limit + block - 1) // block
+          for i in range(pages):
+              actual = hashlib.sha256(data[i*block:min(limit,(i+1)*block)]).digest()
+              assert actual == cd[hashes+i*width:hashes+(i+1)*width]
+          print("Verified ad-hoc signature page hashes", pages)
+          PY
+            image="$root/release/BitChord-Stability-$BUILD_VERSION-mac-$arch.dmg"
+            ./make-dmg "$app" "$image"
+            7z t "$image" > "$arch-test.log" || { tail -40 "$arch-test.log"; exit 1; }
+            7z l "$image" > "$arch-list.log"
+            grep 'BitChord Stability.app/Contents/MacOS/BitChord Stability$' "$arch-list.log"
+            grep 'BitChord Stability.app/Contents/Resources/app.asar$' "$arch-list.log"
+          done
 
       - name: Verify produced target installers
         run: |
@@ -163,6 +246,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+          package-manager-cache: false
 
       - name: Resolve CI validation version
         run: |
