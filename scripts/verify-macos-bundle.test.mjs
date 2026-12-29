@@ -242,6 +242,22 @@ describe('verify-macos-bundle', () => {
     assert.equal(allowed.results.every((r) => r.adhoc === false), true);
   });
 
+  it('still rejects missing LC_CODE_SIGNATURE and tampered page hashes when allowNonAdhoc is true', () => {
+    const unsignedSlice = buildMachOSlice({ cputype: CPU_ARM64, signed: false });
+    assert.throws(() => verifyMachOSlice(unsignedSlice, 'arm64', { allowNonAdhoc: true }), /LC_CODE_SIGNATURE/);
+
+    const tampered = buildMachOSlice({ cputype: CPU_ARM64, codeBytes: 9000, adhoc: false });
+    tampered[4200] ^= 0xff;
+    assert.throws(() => verifyMachOSlice(tampered, 'arm64', { allowNonAdhoc: true }), /page hash|mismatch/i);
+
+    const unsignedHelperApp = buildTestAppBundle(mkdtempSync(join(tempRoot, 'unsigned-helper-')), {
+      cputype: CPU_ARM64,
+      adhoc: false,
+      helperSigned: false,
+    });
+    assert.throws(() => verifyAppBundle({ appPath: unsignedHelperApp, arch: 'arm64', allowNonAdhoc: true }), /BitChord Helper/);
+  });
+
   it('supports CLI exit code 0 and non-zero smoke tests', () => {
     const goodApp = buildTestAppBundle(tempRoot, { cputype: CPU_ARM64 });
     const ok = spawnSync(process.execPath, [SCRIPT_PATH, '--app', goodApp, '--arch', 'arm64'], { encoding: 'utf8' });

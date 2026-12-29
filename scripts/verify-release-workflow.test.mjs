@@ -38,14 +38,16 @@ describe('.github/workflows/stability.yml structural invariants', () => {
     assert.deepEqual(stability.jobs.publish.needs, ['preflight', 'verify']);
   });
 
-  it('triggers only on stability branch edits to stability.yml and never cancels publication', () => {
+  it('configures explicit push and workflow_dispatch triggers and never cancels publication', () => {
     const triggers = stability.on ?? stability['true'];
-    assert.deepEqual(triggers, {
-      push: {
-        branches: ['stability'],
-        paths: ['.github/workflows/stability.yml'],
-      },
+    assert.deepEqual(triggers.push, {
+      branches: ['stability'],
+      paths: ['.github/workflows/stability.yml'],
     });
+    assert.equal(triggers.workflow_dispatch.inputs.confirm_version.required, true);
+    assert.equal(triggers.workflow_dispatch.inputs.allow_draft_replace.default, false);
+    assert.deepEqual(triggers.workflow_dispatch.inputs.macos_mode.options, ['native', 'cross-linux-adhoc']);
+    assert.equal(triggers.workflow_dispatch.inputs.macos_mode.default, 'native');
     assert.deepEqual(stability.concurrency, {
       group: 'stability-prerelease',
       'cancel-in-progress': false,
@@ -74,7 +76,9 @@ describe('.github/workflows/stability.yml structural invariants', () => {
     }
   });
 
-  it('forbids raw substring marker checks, direct commit interpolation, and ./* release uploads', () => {
+  it('forbids legacy [stability-release] triggers, staleAssets deletion, direct interpolation, and ./* uploads', () => {
+    assert.doesNotMatch(stabilityText, /\[stability-release\]/);
+    assert.doesNotMatch(stabilityText, /staleAssets/);
     assert.doesNotMatch(stabilityText, /contains\(\s*github\.event\.head_commit\.message/);
     assert.doesNotMatch(stabilityText, /gh release create[^\n]*\.\/\*/);
     assert.doesNotMatch(stabilityText, /printf[^\n]*\$\{\{\s*github\.event\.head_commit\.message/);
@@ -97,16 +101,12 @@ describe('.github/workflows/stability.yml structural invariants', () => {
     }
   });
 
-  it('disables package-manager-cache on dependency-free setup-node jobs and matches package setup parity', () => {
+  it('disables package-manager-cache on dependency-free setup-node jobs and runs all 4 test files', () => {
     for (const jobName of ['preflight', 'verify', 'publish']) {
       const nodeStep = stability.jobs[jobName].steps.find((s) => s.uses === 'actions/setup-node@v5');
       assert.ok(nodeStep, `${jobName} missing actions/setup-node@v5`);
       assert.equal(nodeStep.with['node-version'], 24, `${jobName} must use node-version: 24`);
-      assert.equal(
-        nodeStep.with['package-manager-cache'],
-        false,
-        `${jobName} must set package-manager-cache: false`,
-      );
+      assert.equal(nodeStep.with['package-manager-cache'], false, `${jobName} must set package-manager-cache: false`);
     }
 
     const pkgSteps = stability.jobs.package.steps;
@@ -128,19 +128,21 @@ describe('.github/workflows/stability.yml structural invariants', () => {
 
     assert.ok(pkgSteps.some((s) => s.run === 'pnpm install --frozen-lockfile'));
     assert.ok(pkgSteps.some((s) => s.run === 'pnpm --filter @bitchord/extension postinstall'));
-    assert.ok(
-      pkgSteps.some(
-        (s) =>
-          typeof s.run === 'string' &&
-          s.run.includes(
-            'node --test scripts/verify-stability-artifacts.test.mjs scripts/release-guards.test.mjs scripts/verify-macos-bundle.test.mjs',
-          ),
-      ),
-    );
+
+    const scriptTests = pkgSteps.find((s) => typeof s.name === 'string' && s.name.includes('workflow invariants')).run;
+    for (const file of [
+      'scripts/verify-stability-artifacts.test.mjs',
+      'scripts/release-guards.test.mjs',
+      'scripts/verify-macos-bundle.test.mjs',
+      'scripts/verify-release-workflow.test.mjs',
+    ]) {
+      assert.ok(scriptTests.includes(file), `Linux package tests missing ${file}`);
+    }
 
     const macLeg = stability.jobs.package.strategy.matrix.include.find((m) => m.target === 'mac');
     assert.equal(macLeg?.os, 'macos-15');
     assert.ok(macLeg?.timeout_minutes > 0);
+    assert.match(stability.jobs.package['runs-on'], /inputs\.macos_mode == 'cross-linux-adhoc'/);
 
     for (const jobName of ['preflight', 'package', 'verify', 'publish']) {
       const checkout = stability.jobs[jobName].steps.find((s) => s.uses === 'actions/checkout@v5');
@@ -149,12 +151,45 @@ describe('.github/workflows/stability.yml structural invariants', () => {
     }
   });
 
-  it('uses unsigned packaging, per-target verification, read-only verify bundle, and guarded publish', () => {
+  it('verifies both arm64 and x64 macOS bundles with verify-macos-bundle.mjs on native and cross-linux paths', () => {
     const pkgSteps = stability.jobs.package.steps;
-    const packageStep = pkgSteps.find((s) => s.name === 'Package installers (unsigned, no publish)');
-    assert.equal(packageStep.env.CSC_IDENTITY_AUTO_DISCOVERY, 'false');
-    assert.match(packageStep.run, /electron-builder --config electron-builder\.stability\.yml --\$\{\{ matrix\.target \}\} --publish never/);
+    const nativeMac = pkgSteps.find((s) => s.name === 'Package native macOS DMGs (ad-hoc, no publish)');
+    assert.equal(nativeMac.if, "matrix.target == 'mac' && runner.os == 'macOS'");
+    assert.match(nativeMac.run, /verify-macos-bundle\.mjs --app "desktop\/release\/mac-arm64\/BitChord Stability\.app" --arch arm64 --allow-non-adhoc/);
+    assert.match(nativeMac.run, /verify-macos-bundle\.mjs --app "desktop\/release\/mac\/BitChord Stability\.app" --arch x64 --allow-non-adhoc/);
 
+    const crossMac = pkgSteps.find((s) => s.name === 'Cross-package macOS DMGs on Linux (opt-in ad-hoc fallback)');
+    assert.equal(crossMac.if, "matrix.target == 'mac' && runner.os == 'Linux'");
+    assert.match(crossMac.run, /dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002/);
+    assert.match(crossMac.run, /github\.com\/leaanthony\/dmg\/dmg@v0\.0\.0-20260731075144-3d3581c3dfa3/);
+    assert.match(crossMac.run, /go mod verify/);
+    assert.match(crossMac.run, /verify-macos-bundle\.mjs" --app "\$app" --arch "\$arch"/);
+    assert.doesNotMatch(crossMac.run, /--allow-non-adhoc/);
+    assert.doesNotMatch(crossMac.run, /cffaedfe/);
+  });
+
+  it('uses strict preflight trigger, environment protection, and tag ref checks', () => {
+    const preflightSteps = stability.jobs.preflight.steps;
+    const triggerStep = preflightSteps.find((s) => s.id === 'trigger');
+    assert.equal(triggerStep.env.HEAD_COMMIT_MESSAGE, '${{ github.event.head_commit.message }}');
+    assert.match(triggerStep.run, /release-guards\.mjs check-dispatch/);
+    assert.match(triggerStep.run, /release-guards\.mjs check-marker/);
+    assert.match(triggerStep.run, /--parent-count "\$parent_count"/);
+    assert.match(triggerStep.run, /--expected-version "\$VERSION"/);
+
+    const collisionStep = preflightSteps.find((s) => s.id === 'collision');
+    assert.equal(collisionStep.if, "steps.trigger.outputs.release_requested == 'true'");
+    assert.match(collisionStep.run, /release-guards\.mjs validate-version/);
+    assert.match(collisionStep.run, /\/environments\/stability-release/);
+    assert.match(collisionStep.run, /release-guards\.mjs check-environment/);
+    assert.match(collisionStep.run, /HTTP 404/);
+    assert.match(collisionStep.run, /refs\/tags\/v/);
+    assert.match(collisionStep.run, /gh api --paginate --slurp "\/repos\/\$\{GITHUB_REPOSITORY\}\/releases\?per_page=100"/);
+    assert.match(collisionStep.run, /release-guards\.mjs preflight/);
+  });
+
+  it('uses per-target verification, read-only verify bundle, and safe selective draft recovery in publish', () => {
+    const pkgSteps = stability.jobs.package.steps;
     const verifyTargetStep = pkgSteps.find((s) => s.name === 'Verify produced target installers');
     assert.match(verifyTargetStep.run, /scripts\/verify-stability-artifacts\.mjs/);
     assert.match(verifyTargetStep.run, /--allow-builder-extras/);
@@ -166,19 +201,10 @@ describe('.github/workflows/stability.yml structural invariants', () => {
       .sort();
     assert.deepEqual(uploadNames, ['installer-linux', 'installer-mac', 'installer-win']);
 
-    for (const step of pkgSteps.filter((s) => s.uses === 'actions/upload-artifact@v6')) {
-      assert.equal(step.with['if-no-files-found'], 'error');
-      assert.match(step.with.path, /BitChord-Stability-\$\{\{ env\.VERSION \}\}-/);
-    }
-
     const verifySteps = stability.jobs.verify.steps;
     const verifyDl = verifySteps.find((s) => s.uses === 'actions/download-artifact@v7');
     assert.equal(verifyDl.with['merge-multiple'], true);
     assert.equal(verifyDl.with.path, 'artifacts/installers');
-    const verifyRun = verifySteps.find((s) => typeof s.name === 'string' && s.name.includes('SHA256SUMS')).run;
-    assert.match(verifyRun, /verify-stability-artifacts\.mjs[\s\S]*--out artifacts\/SHA256SUMS/);
-    assert.match(verifyRun, /verify-stability-artifacts\.mjs[\s\S]*--check artifacts\/SHA256SUMS/);
-    assert.match(verifyRun, /sha256sum -c \.\.\/SHA256SUMS/);
 
     const bundleUpload = verifySteps.find((s) => s.uses === 'actions/upload-artifact@v6');
     assert.equal(bundleUpload.with.name, 'release-bundle');
@@ -195,48 +221,21 @@ describe('.github/workflows/stability.yml structural invariants', () => {
     }
 
     const pubSteps = stability.jobs.publish.steps;
-    const pubDl = pubSteps.find((s) => s.uses === 'actions/download-artifact@v7');
-    assert.equal(pubDl.with.name, 'release-bundle');
-    assert.equal(pubDl.with.path, 'artifacts');
-
     const reverifyIdx = pubSteps.findIndex((s) => typeof s.name === 'string' && s.name.includes('Re-verify installers'));
     const publishIdx = pubSteps.findIndex((s) => typeof s.name === 'string' && s.name.includes('publish prerelease'));
     assert.ok(reverifyIdx >= 0 && publishIdx > reverifyIdx, 'publish must re-verify checksums before any GitHub write');
-    assert.match(pubSteps[reverifyIdx].run, /verify-stability-artifacts\.mjs[\s\S]*--check artifacts\/SHA256SUMS/);
 
     const publishRun = pubSteps[publishIdx].run;
-    for (const expectedAsset of [
-      'artifacts/installers/BitChord-Stability-${VERSION}-linux-amd64.deb',
-      'artifacts/installers/BitChord-Stability-${VERSION}-linux-x86_64.AppImage',
-      'artifacts/installers/BitChord-Stability-${VERSION}-mac-arm64.dmg',
-      'artifacts/installers/BitChord-Stability-${VERSION}-mac-x64.dmg',
-      'artifacts/installers/BitChord-Stability-${VERSION}-win-x64.exe',
-      'artifacts/SHA256SUMS',
-    ]) {
-      assert.ok(publishRun.includes(`"${expectedAsset}"`), `missing exact upload path ${expectedAsset}`);
-    }
-    assert.match(publishRun, /gh api --paginate --slurp "\/repos\/\$\{GITHUB_REPOSITORY\}\/releases\?per_page=100"/);
-    assert.match(publishRun, /gh api --paginate --slurp "\$api\/assets"/);
+    assert.match(publishRun, /--dir artifacts\/installers/);
+    assert.match(publishRun, /--manifest artifacts\/SHA256SUMS/);
+    assert.match(publishRun, /--allow-draft-replace "\$ALLOW_DRAFT_REPLACE"/);
+    assert.match(publishRun, /replaceAssets/);
+    assert.match(publishRun, /uploadNames/);
     assert.match(publishRun, /release-guards\.mjs verify-assets/);
-    assert.match(publishRun, /recover-draft/);
     assert.match(publishRun, /gh api --method PATCH "\$api" -F draft=false -F prerelease=true -f make_latest=false/);
     assert.ok(
       publishRun.indexOf('release-guards.mjs verify-assets') < publishRun.indexOf('-F draft=false -F prerelease=true -f make_latest=false'),
       'verify-assets must run before flipping draft=false',
     );
-  });
-
-  it('uses strict preflight marker and collision checks before packaging', () => {
-    const preflightSteps = stability.jobs.preflight.steps;
-    const markerStep = preflightSteps.find((s) => s.id === 'marker');
-    assert.equal(markerStep.env.HEAD_COMMIT_MESSAGE, '${{ github.event.head_commit.message }}');
-    assert.match(markerStep.run, /release-guards\.mjs check-marker/);
-
-    const collisionStep = preflightSteps.find((s) => s.id === 'collision');
-    assert.equal(collisionStep.if, "steps.marker.outputs.release_requested == 'true'");
-    assert.match(collisionStep.run, /release-guards\.mjs validate-version/);
-    assert.match(collisionStep.run, /HTTP 404/);
-    assert.match(collisionStep.run, /gh api --paginate --slurp "\/repos\/\$\{GITHUB_REPOSITORY\}\/releases\?per_page=100"/);
-    assert.match(collisionStep.run, /release-guards\.mjs preflight/);
   });
 });

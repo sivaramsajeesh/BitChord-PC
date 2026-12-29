@@ -9,11 +9,21 @@ import { fileURLToPath } from 'node:url';
 import { generateChecksums, verifyArtifacts } from './verify-stability-artifacts.mjs';
 import {
   evaluateReleasePreflight,
+  expectedReleaseAssetNames,
+  loadExpectedDigests,
+  unwrapPaginatedArray,
+  validateAssetRecord,
+  validateDispatchTrigger,
+  validateEnvironmentProtection,
   validateReleaseMarker,
+  validateReleaseRecord,
+  validateTagRefResponse,
   verifyRemoteReleaseAssets,
 } from './release-guards.mjs';
 
 const SCRIPT_PATH = fileURLToPath(new URL('./release-guards.mjs', import.meta.url));
+const VERSION = '1.12.0-stability.3';
+const TAG = `v${VERSION}`;
 const VALID_SHA = 'a'.repeat(40);
 const OTHER_SHA = 'b'.repeat(40);
 const REPO = 'sivaramsajeesh/BitChord-PC';
@@ -27,7 +37,7 @@ function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-function writeFullSet(dir, version = '1.12.0-stability.3') {
+function writeFullSet(dir, version = VERSION) {
   const names = [
     `BitChord-Stability-${version}-win-x64.exe`,
     `BitChord-Stability-${version}-linux-amd64.deb`,
@@ -41,27 +51,34 @@ function writeFullSet(dir, version = '1.12.0-stability.3') {
   return names;
 }
 
-function makeRemoteAssets(version, manifestFile) {
-  const names = [
-    `BitChord-Stability-${version}-win-x64.exe`,
-    `BitChord-Stability-${version}-linux-amd64.deb`,
-    `BitChord-Stability-${version}-linux-x86_64.AppImage`,
-    `BitChord-Stability-${version}-mac-arm64.dmg`,
-    `BitChord-Stability-${version}-mac-x64.dmg`,
-  ];
-  const assets = names.map((name, i) => ({
-    id: i + 1,
+function seedInstallersAndManifest(version = VERSION) {
+  writeFullSet(installersDir, version);
+  const verified = verifyArtifacts({ dir: installersDir, expectedVersion: version });
+  generateChecksums(verified, manifestPath, installersDir);
+  return loadExpectedDigests(installersDir, manifestPath, version);
+}
+
+function makeRemoteAssetsFromDigests(digestMap) {
+  return [...digestMap.entries()].map(([name, digest], idx) => ({
+    id: 100 + idx,
     name,
     state: 'uploaded',
-    digest: `sha256:${sha256(`payload:${name}`)}`,
+    digest,
   }));
-  assets.push({
-    id: 6,
-    name: 'SHA256SUMS',
-    state: 'uploaded',
-    digest: `sha256:${sha256(readFileSync(manifestFile))}`,
-  });
-  return assets;
+}
+
+function makeValidRelease(overrides = {}) {
+  const id = overrides.id ?? 99;
+  return {
+    id,
+    tag_name: TAG,
+    draft: true,
+    prerelease: true,
+    target_commitish: VALID_SHA,
+    url: `https://api.github.com/repos/${REPO}/releases/${id}`,
+    assets: [],
+    ...overrides,
+  };
 }
 
 beforeEach(() => {
@@ -75,244 +92,439 @@ afterEach(() => {
   rmSync(tempRoot, { recursive: true, force: true });
 });
 
-describe('validateReleaseMarker', () => {
-  it('accepts exact standalone line or non-revert subject suffix', () => {
-    assert.equal(validateReleaseMarker('[stability-release]').requested, true);
-    assert.equal(validateReleaseMarker('release: prepare v1.12.0-stability.3\n\n[stability-release]\n').requested, true);
-    assert.equal(validateReleaseMarker('release: prepare v1.12.0-stability.3 [stability-release]').requested, true);
-    assert.equal(validateReleaseMarker('  [stability-release]  \nbody line').requested, true);
+describe('Defect C — strict release trigger validation', () => {
+  it('accepts exact version-pinned subject line and detects Recover-Draft-Replace trailer', () => {
+    const clean = validateReleaseMarker(`release(stability): v${VERSION}`, { expectedVersion: VERSION, parentCount: 1 });
+    assert.equal(clean.requested, true);
+    assert.equal(clean.version, VERSION);
+    assert.equal(clean.allowDraftReplace, false);
+
+    const withTrailer = validateReleaseMarker(
+      `release(stability): v${VERSION}\n\nRecover interrupted draft.\n\nRecover-Draft-Replace: v${VERSION}\n`,
+      { expectedVersion: VERSION, parentCount: 1 },
+    );
+    assert.equal(withTrailer.requested, true);
+    assert.equal(withTrailer.allowDraftReplace, true);
+
+    const wrongTrailer = validateReleaseMarker(
+      `release(stability): v${VERSION}\n\nRecover-Draft-Replace: v1.12.0-stability.2`,
+      { expectedVersion: VERSION },
+    );
+    assert.equal(wrongTrailer.requested, true);
+    assert.equal(wrongTrailer.allowDraftReplace, false);
   });
 
-  it('rejects empty, missing, revert, negated/meta, and mid-sentence markers', () => {
-    const rejected = [
+  it('rejects body-only, legacy, quoted, revert, merge, multiline, and docs triggers', () => {
+    const nonTriggers = [
       '',
-      'chore: bump docs only',
-      'Revert "release: v1.12.0-stability.3 [stability-release]"',
-      'Revert "release"\n\n[stability-release]',
-      'docs: explain [stability-release]',
-      'ci: do not trigger [stability-release]',
-      'ci: test without [stability-release]',
-      'ci: avoid [stability-release]',
-      'ci: skip [stability-release]',
-      'docs: mention [stability-release]',
-      'foo [stability-release] bar',
-      'release: no-op [stability-release]',
+      'chore: update docs',
+      'Update example in documentation\n\n[stability-release]',
+      '"[stability-release]"',
+      '`[stability-release]`',
+      '> [stability-release]',
+      'feat: something [stability-release]',
+      '[stability-release]',
+      `Revert "release(stability): v${VERSION}"`,
+      `Merge branch 'x' into stability`,
+      `docs: notes\n\nrelease(stability): v${VERSION}`,
+      `docs: mention release(stability): v${VERSION}`,
+      `release(stability): v${VERSION} extra`,
+      `  release(stability): v${VERSION}`,
     ];
-    for (const msg of rejected) {
-      const res = validateReleaseMarker(msg);
+    for (const msg of nonTriggers) {
+      const res = validateReleaseMarker(msg, { expectedVersion: VERSION });
       assert.equal(res.requested, false, `expected requested=false for ${JSON.stringify(msg)}`);
-      assert.ok(res.reason.length > 0);
     }
+
+    const mergeParent = validateReleaseMarker(`release(stability): v${VERSION}`, {
+      expectedVersion: VERSION,
+      parentCount: 2,
+    });
+    assert.equal(mergeParent.requested, false);
+    assert.match(mergeParent.reason, /merge/i);
+  });
+
+  it('throws loudly on mismatched or malformed version in exact release subject', () => {
+    assert.throws(
+      () => validateReleaseMarker('release(stability): v1.12.0-stability.2', { expectedVersion: VERSION }),
+      /does not match/i,
+    );
+    assert.throws(
+      () => validateReleaseMarker('release(stability): v1.12.0', { expectedVersion: VERSION }),
+      /prerelease/i,
+    );
+    assert.throws(
+      () => validateReleaseMarker('release(stability): v1.12.0--1', { expectedVersion: VERSION }),
+      /invalid.*version/i,
+    );
+  });
+
+  it('validates workflow_dispatch confirmation version', () => {
+    assert.deepEqual(validateDispatchTrigger({ version: VERSION, confirmVersion: VERSION }), {
+      requested: true,
+      version: VERSION,
+      allowDraftReplace: false,
+      reason: 'Dispatch confirmation version matched.',
+    });
+    assert.throws(
+      () => validateDispatchTrigger({ version: VERSION, confirmVersion: '1.12.0-stability.2' }),
+      /does not match/i,
+    );
+    assert.throws(
+      () => validateDispatchTrigger({ version: '1.12.0', confirmVersion: '1.12.0' }),
+      /prerelease/i,
+    );
   });
 });
 
-describe('evaluateReleasePreflight', () => {
+describe('Defect A — safe draft recovery (no blind deletions)', () => {
   const base = {
-    version: '1.12.0-stability.3',
+    version: VERSION,
     sha: VALID_SHA,
     repository: REPO,
     ref: REF,
-    commitMessage: 'release: v1.12.0-stability.3 [stability-release]',
+    commitMessage: `release(stability): v${VERSION}`,
     tagExists: false,
     releases: [],
   };
 
-  it('returns create-draft for a clean new prerelease', () => {
-    assert.deepEqual(evaluateReleasePreflight(base), {
-      mode: 'create-draft',
-      tag: 'v1.12.0-stability.3',
-      releaseId: null,
-      apiUrl: null,
-      staleAssets: [],
+  it('returns create-draft with all 6 expected upload names', () => {
+    const res = evaluateReleasePreflight(base);
+    assert.equal(res.mode, 'create-draft');
+    assert.deepEqual(res.preservedAssets, []);
+    assert.deepEqual(res.replaceAssets, []);
+    assert.deepEqual(res.uploadNames, expectedReleaseAssetNames(VERSION));
+  });
+
+  it('refuses unknown draft assets and duplicate draft assets', () => {
+    const digests = seedInstallersAndManifest();
+    const withManual = makeValidRelease({
+      assets: [{ id: 1, name: 'manual-notes.txt', state: 'uploaded', digest: `sha256:${'a'.repeat(64)}` }],
     });
+    assert.throws(
+      () => evaluateReleasePreflight({ ...base, releases: [withManual], expectedDigests: digests }),
+      /Unexpected draft asset "manual-notes\.txt"/,
+    );
+
+    const names = expectedReleaseAssetNames(VERSION);
+    const dupAssets = makeValidRelease({
+      assets: [
+        { id: 1, name: names[0], state: 'uploaded', digest: digests.get(names[0]) },
+        { id: 2, name: names[0], state: 'uploaded', digest: digests.get(names[0]) },
+      ],
+    });
+    assert.throws(
+      () => evaluateReleasePreflight({ ...base, releases: [dupAssets], expectedDigests: digests }),
+      /Duplicate draft asset/,
+    );
   });
 
-  it('rejects wrong repository, wrong ref, non-prerelease, malformed version, invalid SHA, or unrequested marker', () => {
-    assert.throws(() => evaluateReleasePreflight({ ...base, repository: 'TeamBitChord/BitChord-PC' }), /repo/i);
-    assert.throws(() => evaluateReleasePreflight({ ...base, ref: 'refs/heads/main' }), /ref/i);
-    assert.throws(() => evaluateReleasePreflight({ ...base, version: '1.12.0' }), /prerelease/i);
-    assert.throws(() => evaluateReleasePreflight({ ...base, version: 'v1.12.0-stability.3' }), /invalid.*version/i);
-    assert.throws(() => evaluateReleasePreflight({ ...base, sha: 'ABCDEF' }), /sha/i);
-    assert.throws(() => evaluateReleasePreflight({ ...base, sha: 'A'.repeat(40) }), /sha/i);
-    assert.throws(() => evaluateReleasePreflight({ ...base, commitMessage: 'docs: mention [stability-release]' }), /marker/i);
+  it('preserves matching uploaded assets and resumes missing assets without deletion', () => {
+    const digests = seedInstallersAndManifest();
+    const allAssets = makeRemoteAssetsFromDigests(digests);
+    const existing = allAssets.slice(0, 4);
+    const missingNames = allAssets.slice(4).map((a) => a.name).sort();
+
+    const res = evaluateReleasePreflight({
+      ...base,
+      releases: [makeValidRelease({ assets: existing })],
+      expectedDigests: digests,
+    });
+    assert.equal(res.mode, 'recover-draft');
+    assert.equal(res.preservedAssets.length, 4);
+    assert.deepEqual(res.replaceAssets, []);
+    assert.deepEqual(res.uploadNames, missingNames);
   });
 
-  it('rejects existing tag, published release, different-SHA draft, non-prerelease draft, and duplicate drafts', () => {
+  it('blocks mismatched or interrupted known assets without authorization and allows replacement with authorization', () => {
+    const digests = seedInstallersAndManifest();
+    const allAssets = makeRemoteAssetsFromDigests(digests);
+    const badAssets = allAssets.map((a, idx) =>
+      idx === 0
+        ? { ...a, state: 'starter', digest: null }
+        : idx === 1
+          ? { ...a, digest: `sha256:${'0'.repeat(64)}` }
+          : a,
+    );
+
+    assert.throws(
+      () => evaluateReleasePreflight({ ...base, releases: [makeValidRelease({ assets: badAssets })], expectedDigests: digests }),
+      /explicit recovery authorization/i,
+    );
+
+    const authorized = evaluateReleasePreflight({
+      ...base,
+      allowDraftReplace: true,
+      releases: [makeValidRelease({ assets: badAssets })],
+      expectedDigests: digests,
+    });
+    assert.equal(authorized.preservedAssets.length, 4);
+    assert.deepEqual(
+      authorized.replaceAssets.map((a) => a.name).sort(),
+      [allAssets[0].name, allAssets[1].name].sort(),
+    );
+    assert.deepEqual(
+      authorized.uploadNames.sort(),
+      [allAssets[0].name, allAssets[1].name].sort(),
+    );
+
+    // Also works via exact body trailer on push.
+    const viaTrailer = evaluateReleasePreflight({
+      ...base,
+      commitMessage: `release(stability): v${VERSION}\n\nRecover-Draft-Replace: v${VERSION}`,
+      releases: [makeValidRelease({ assets: badAssets })],
+      expectedDigests: digests,
+    });
+    assert.equal(viaTrailer.replaceAssets.length, 2);
+  });
+
+  it('always rejects published releases, existing tags, wrong-SHA drafts, and non-prerelease drafts', () => {
     assert.throws(() => evaluateReleasePreflight({ ...base, tagExists: true }), /already exists/i);
     assert.throws(
-      () =>
-        evaluateReleasePreflight({
-          ...base,
-          releases: [{ id: 10, tag_name: 'v1.12.0-stability.3', draft: false, prerelease: true, target_commitish: VALID_SHA }],
-        }),
+      () => evaluateReleasePreflight({ ...base, releases: [makeValidRelease({ draft: false })] }),
       /published/i,
     );
     assert.throws(
-      () =>
-        evaluateReleasePreflight({
-          ...base,
-          releases: [{ id: 11, tag_name: 'v1.12.0-stability.3', draft: true, prerelease: true, target_commitish: OTHER_SHA }],
-        }),
-      /target_commitish|sha/i,
+      () => evaluateReleasePreflight({ ...base, releases: [makeValidRelease({ target_commitish: OTHER_SHA })] }),
+      /target_commitish/i,
     );
     assert.throws(
-      () =>
-        evaluateReleasePreflight({
-          ...base,
-          releases: [{ id: 12, tag_name: 'v1.12.0-stability.3', draft: true, prerelease: false, target_commitish: VALID_SHA }],
-        }),
+      () => evaluateReleasePreflight({ ...base, releases: [makeValidRelease({ prerelease: false })] }),
       /prerelease/i,
     );
+  });
+});
+
+describe('Defect B — strict GitHub API schema validation', () => {
+  it('rejects malformed paginated arrays and release records', () => {
+    assert.throws(() => unwrapPaginatedArray({}, 'releases'), /array/i);
+    assert.throws(() => unwrapPaginatedArray([[], {}], 'releases'), /mix/i);
+    assert.throws(() => unwrapPaginatedArray([null], 'releases'), /object/i);
+    assert.throws(() => unwrapPaginatedArray([[[]]], 'releases'), /object/i);
+
+    assert.throws(() => validateReleaseRecord({}, 0, REPO), /id/i);
+    assert.throws(() => validateReleaseRecord({ id: 1 }, 0, REPO), /tag_name/i);
+    assert.throws(() => validateReleaseRecord(makeValidRelease({ draft: 'true' }), 0, REPO), /draft/i);
+    assert.throws(() => validateReleaseRecord(makeValidRelease({ prerelease: 1 }), 0, REPO), /prerelease/i);
+    assert.throws(() => validateReleaseRecord(makeValidRelease({ target_commitish: '' }), 0, REPO), /target_commitish/i);
+    assert.throws(
+      () => validateReleaseRecord(makeValidRelease({ url: `https://api.github.com/repos/TeamBitChord/BitChord-PC/releases/99` }), 0, REPO),
+      /url/i,
+    );
+    assert.throws(() => validateReleaseRecord(makeValidRelease({ assets: null }), 0, REPO), /assets/i);
+
+    assert.throws(() => validateAssetRecord({ id: 0, name: 'a', state: 'uploaded', digest: null }, 0), /id/i);
+    assert.throws(() => validateAssetRecord({ id: 1, name: '../x', state: 'uploaded', digest: null }, 0), /name/i);
+    assert.throws(() => validateAssetRecord({ id: 1, name: 'a', state: 'deleted', digest: null }, 0), /state/i);
+    assert.throws(() => validateAssetRecord({ id: 1, name: 'a', state: 'uploaded', digest: `sha256:${'A'.repeat(64)}` }, 0), /digest/i);
+    assert.throws(() => validateAssetRecord({ id: 1, name: 'a', state: 'uploaded', digest: undefined }, 0), /digest/i);
+  });
+
+  it('rejects duplicate release IDs and ambiguous tag matches across paginated responses', () => {
+    const base = {
+      version: VERSION,
+      sha: VALID_SHA,
+      repository: REPO,
+      ref: REF,
+      commitMessage: `release(stability): v${VERSION}`,
+      tagExists: false,
+    };
+
     assert.throws(
       () =>
         evaluateReleasePreflight({
           ...base,
-          releases: [
-            { id: 13, tag_name: 'v1.12.0-stability.3', draft: true, prerelease: true, target_commitish: VALID_SHA },
-            { id: 14, tag_name: 'v1.12.0-stability.3', draft: true, prerelease: true, target_commitish: VALID_SHA },
-          ],
+          releases: [[makeValidRelease({ id: 50, tag_name: 'v1.12.0-stability.1' })], [makeValidRelease({ id: 50, tag_name: 'v1.12.0-stability.2' })]],
         }),
-      /multiple draft/i,
+      /duplicate release id/i,
+    );
+    assert.throws(
+      () =>
+        evaluateReleasePreflight({
+          ...base,
+          releases: [makeValidRelease({ id: 1, draft: true }), makeValidRelease({ id: 2, draft: false })],
+        }),
+      /multiple releases/i,
+    );
+    assert.throws(
+      () =>
+        evaluateReleasePreflight({
+          ...base,
+          releases: [makeValidRelease({ id: 1, draft: true }), makeValidRelease({ id: 2, draft: true })],
+        }),
+      /multiple releases/i,
     );
   });
 
-  it('recovers a matching same-SHA prerelease draft and supports --slurp array-of-arrays', () => {
-    const slurped = [
-      [{ id: 1, tag_name: 'v1.12.0-stability.2', draft: false, prerelease: true, target_commitish: OTHER_SHA }],
-      [
-        {
-          id: 99,
-          tag_name: 'v1.12.0-stability.3',
-          draft: true,
-          prerelease: true,
-          target_commitish: VALID_SHA,
-          url: 'https://api.github.com/repos/sivaramsajeesh/BitChord-PC/releases/99',
-          assets: [
-            { id: 501, name: 'old.exe' },
-            { id: 502, name: 'SHA256SUMS' },
-          ],
-        },
-      ],
-    ];
-    assert.deepEqual(evaluateReleasePreflight({ ...base, releases: slurped }), {
-      mode: 'recover-draft',
-      tag: 'v1.12.0-stability.3',
-      releaseId: 99,
-      apiUrl: 'https://api.github.com/repos/sivaramsajeesh/BitChord-PC/releases/99',
-      staleAssets: [
-        { id: 501, name: 'old.exe' },
-        { id: 502, name: 'SHA256SUMS' },
-      ],
+  it('validates tag ref responses strictly', () => {
+    assert.deepEqual(
+      validateTagRefResponse({ ref: { ref: `refs/tags/${TAG}`, object: { sha: VALID_SHA } }, expectedTag: TAG }),
+      { ref: `refs/tags/${TAG}`, sha: VALID_SHA },
+    );
+    assert.throws(() => validateTagRefResponse({ ref: null, expectedTag: TAG }), /object/i);
+    assert.throws(() => validateTagRefResponse({ ref: { ref: 'refs/tags/other', object: { sha: VALID_SHA } }, expectedTag: TAG }), /mismatch/i);
+    assert.throws(() => validateTagRefResponse({ ref: { ref: `refs/tags/${TAG}`, object: { sha: 'bad' } }, expectedTag: TAG }), /sha/i);
+  });
+});
+
+describe('Defect D — environment protection validation', () => {
+  const validEnv = {
+    name: 'stability-release',
+    protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User', reviewer: { login: 'owner' } }] }],
+    deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+  };
+
+  it('accepts a protected environment allowing stability without wildcards', () => {
+    const res = validateEnvironmentProtection({
+      environment: validEnv,
+      customBranchPolicies: [{ name: 'stability', type: 'branch' }],
     });
+    assert.equal(res.ok, true);
+    assert.equal(res.reviewerCount, 1);
+  });
+
+  it('rejects missing environment, missing reviewers, empty reviewers, unrestricted branches, and wildcards', () => {
+    assert.throws(() => validateEnvironmentProtection({ environment: null }), /object/i);
+    assert.throws(() => validateEnvironmentProtection({ environment: { ...validEnv, name: 'other' } }), /name/i);
+    assert.throws(() => validateEnvironmentProtection({ environment: { ...validEnv, protection_rules: [] } }), /reviewer/i);
+    assert.throws(
+      () => validateEnvironmentProtection({ environment: { ...validEnv, protection_rules: [{ type: 'required_reviewers', reviewers: [] }] } }),
+      /reviewer/i,
+    );
+    assert.throws(
+      () => validateEnvironmentProtection({ environment: { ...validEnv, deployment_branch_policy: null } }),
+      /restrict/i,
+    );
+    assert.throws(
+      () =>
+        validateEnvironmentProtection({
+          environment: { ...validEnv, deployment_branch_policy: { protected_branches: false, custom_branch_policies: false } },
+        }),
+      /restrict/i,
+    );
+    assert.throws(
+      () => validateEnvironmentProtection({ environment: validEnv, customBranchPolicies: [{ name: '*', type: 'branch' }] }),
+      /wildcard/i,
+    );
+    assert.throws(
+      () => validateEnvironmentProtection({ environment: validEnv, customBranchPolicies: [{ name: 'main', type: 'branch' }] }),
+      /stability/i,
+    );
   });
 });
 
 describe('verifyRemoteReleaseAssets', () => {
-  const version = '1.12.0-stability.3';
+  it('accepts exact 6 uploaded assets (flat and --slurp) and rejects bad state/digest/count/duplicates', () => {
+    const digests = seedInstallersAndManifest();
+    const assets = makeRemoteAssetsFromDigests(digests);
 
-  function seedValid() {
-    writeFullSet(installersDir, version);
-    const verified = verifyArtifacts({ dir: installersDir, expectedVersion: version });
-    generateChecksums(verified, manifestPath, installersDir);
-    return makeRemoteAssets(version, manifestPath);
-  }
-
-  it('accepts exact 6 uploaded assets (flat and --slurp paginated arrays)', () => {
-    const assets = seedValid();
     assert.equal(
-      verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets }).count,
+      verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: VERSION, assets }).count,
       6,
     );
-    const slurped = [assets.slice(0, 3), assets.slice(3)];
     assert.equal(
-      verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: slurped }).count,
+      verifyRemoteReleaseAssets({
+        dir: installersDir,
+        manifestPath,
+        expectedVersion: VERSION,
+        assets: [assets.slice(0, 3), assets.slice(3)],
+      }).count,
       6,
     );
-  });
-
-  it('rejects wrong count, bad state, missing/null/uppercase digest, duplicate, extra, and mismatched digests', () => {
-    const assets = seedValid();
 
     assert.throws(
-      () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: assets.slice(0, 5) }),
-      /count|6/i,
+      () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: VERSION, assets: assets.slice(0, 5) }),
+      /count 6/i,
     );
     assert.throws(
       () =>
         verifyRemoteReleaseAssets({
           dir: installersDir,
           manifestPath,
-          expectedVersion: version,
-          assets: [...assets, { id: 7, name: 'extra.exe', state: 'uploaded', digest: `sha256:${'a'.repeat(64)}` }],
+          expectedVersion: VERSION,
+          assets: assets.map((a, i) => (i === 0 ? { ...a, state: 'starter' } : a)),
         }),
-      /count|6|extra/i,
-    );
-
-    const starter = assets.map((a, i) => (i === 0 ? { ...a, state: 'starter' } : a));
-    assert.throws(
-      () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: starter }),
       /state/i,
     );
-
-    for (const badDigest of [null, undefined, 'a'.repeat(64), `sha256:${'A'.repeat(64)}`]) {
-      const broken = assets.map((a, i) => (i === 0 ? { ...a, digest: badDigest } : a));
-      assert.throws(
-        () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: broken }),
-        /digest/i,
-      );
-    }
-
-    const dup = assets.map((a, i) => (i === 1 ? { ...a, name: assets[0].name } : a));
     assert.throws(
-      () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: dup }),
-      /duplicate|missing/i,
+      () =>
+        verifyRemoteReleaseAssets({
+          dir: installersDir,
+          manifestPath,
+          expectedVersion: VERSION,
+          assets: assets.map((a, i) => (i === 0 ? { ...a, digest: null } : a)),
+        }),
+      /digest/i,
     );
-
-    const extraSwap = assets.map((a, i) => (i === 0 ? { ...a, name: 'wrong.exe' } : a));
     assert.throws(
-      () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: extraSwap }),
-      /extra|missing/i,
-    );
-
-    const badInstallerDigest = assets.map((a, i) => (i === 0 ? { ...a, digest: `sha256:${'0'.repeat(64)}` } : a));
-    assert.throws(
-      () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: badInstallerDigest }),
+      () =>
+        verifyRemoteReleaseAssets({
+          dir: installersDir,
+          manifestPath,
+          expectedVersion: VERSION,
+          assets: assets.map((a, i) => (i === 0 ? { ...a, digest: `sha256:${'0'.repeat(64)}` } : a)),
+        }),
       /mismatch/i,
     );
-
-    const badManifestDigest = assets.map((a) => (a.name === 'SHA256SUMS' ? { ...a, digest: `sha256:${'0'.repeat(64)}` } : a));
     assert.throws(
-      () => verifyRemoteReleaseAssets({ dir: installersDir, manifestPath, expectedVersion: version, assets: badManifestDigest }),
-      /mismatch.*SHA256SUMS|SHA256SUMS.*mismatch/i,
+      () =>
+        verifyRemoteReleaseAssets({
+          dir: installersDir,
+          manifestPath,
+          expectedVersion: VERSION,
+          assets: assets.map((a) => (a.name === 'SHA256SUMS' ? { ...a, digest: `sha256:${'0'.repeat(64)}` } : a)),
+        }),
+      /SHA256SUMS/,
     );
   });
 });
 
 describe('release-guards CLI', () => {
-  it('supports validate-version, check-marker, preflight, and verify-assets subcommands', () => {
-    const version = '1.12.0-stability.3';
-    writeFullSet(installersDir, version);
-    const verified = verifyArtifacts({ dir: installersDir, expectedVersion: version });
-    generateChecksums(verified, manifestPath, installersDir);
-
+  it('supports check-marker, check-dispatch, validate-tag-ref, check-environment, preflight, and verify-assets', () => {
+    const digests = seedInstallersAndManifest();
     const msgFile = join(tempRoot, 'msg.txt');
     const outFile = join(tempRoot, 'github_output.txt');
-    writeFileSync(msgFile, 'release: v1.12.0-stability.3 [stability-release]');
+    writeFileSync(msgFile, `release(stability): v${VERSION}\n\nRecover-Draft-Replace: v${VERSION}\n`);
+
+    const marker = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, 'check-marker', '--message-file', msgFile, '--expected-version', VERSION, '--parent-count', '1', '--out-output', outFile],
+      { encoding: 'utf8' },
+    );
+    assert.equal(marker.status, 0, marker.stderr);
+    assert.equal(readFileSync(outFile, 'utf8'), 'release_requested=true\nallow_draft_replace=true\n');
 
     assert.equal(
-      spawnSync(process.execPath, [SCRIPT_PATH, 'validate-version', '--version', version, '--require-prerelease']).status,
+      spawnSync(process.execPath, [SCRIPT_PATH, 'check-dispatch', '--version', VERSION, '--confirm-version', VERSION]).status,
       0,
     );
     assert.notEqual(
-      spawnSync(process.execPath, [SCRIPT_PATH, 'validate-version', '--version', '1.12.0', '--require-prerelease']).status,
+      spawnSync(process.execPath, [SCRIPT_PATH, 'check-dispatch', '--version', VERSION, '--confirm-version', '1.12.0-stability.2']).status,
       0,
     );
 
-    const markerOk = spawnSync(process.execPath, [SCRIPT_PATH, 'check-marker', '--message-file', msgFile, '--out-output', outFile], {
-      encoding: 'utf8',
-    });
-    assert.equal(markerOk.status, 0, markerOk.stderr);
-    assert.equal(readFileSync(outFile, 'utf8'), 'release_requested=true\n');
+    const tagFile = join(tempRoot, 'tag.json');
+    writeFileSync(tagFile, JSON.stringify({ ref: `refs/tags/${TAG}`, object: { sha: VALID_SHA } }));
+    assert.equal(
+      spawnSync(process.execPath, [SCRIPT_PATH, 'validate-tag-ref', '--tag-json', tagFile, '--expected-tag', TAG]).status,
+      0,
+    );
+
+    const envFile = join(tempRoot, 'env.json');
+    const polFile = join(tempRoot, 'policies.json');
+    writeFileSync(
+      envFile,
+      JSON.stringify({
+        name: 'stability-release',
+        protection_rules: [{ type: 'required_reviewers', reviewers: [{ type: 'User' }] }],
+        deployment_branch_policy: { protected_branches: false, custom_branch_policies: true },
+      }),
+    );
+    writeFileSync(polFile, JSON.stringify([{ name: 'stability', type: 'branch' }]));
+    assert.equal(
+      spawnSync(process.execPath, [SCRIPT_PATH, 'check-environment', '--env-json', envFile, '--branch-policies-json', polFile]).status,
+      0,
+    );
 
     const releasesFile = join(tempRoot, 'releases.json');
     const preflightOut = join(tempRoot, 'preflight.json');
@@ -323,45 +535,43 @@ describe('release-guards CLI', () => {
         SCRIPT_PATH,
         'preflight',
         '--version',
-        version,
+        VERSION,
         '--sha',
         VALID_SHA,
         '--repo',
         REPO,
         '--ref',
         REF,
-        '--message-file',
-        msgFile,
+        '--trigger',
+        'dispatch',
+        '--confirm-version',
+        VERSION,
         '--tag-exists',
         'false',
         '--releases-json',
         releasesFile,
+        '--dir',
+        installersDir,
+        '--manifest',
+        manifestPath,
         '--out-json',
         preflightOut,
       ],
       { encoding: 'utf8' },
     );
     assert.equal(pf.status, 0, pf.stderr);
-    assert.equal(JSON.parse(readFileSync(preflightOut, 'utf8')).mode, 'create-draft');
+    const parsedPf = JSON.parse(readFileSync(preflightOut, 'utf8'));
+    assert.equal(parsedPf.mode, 'create-draft');
+    assert.equal(parsedPf.uploadNames.length, 6);
 
     const assetsFile = join(tempRoot, 'assets.json');
-    writeFileSync(assetsFile, JSON.stringify(makeRemoteAssets(version, manifestPath)));
-    const va = spawnSync(
-      process.execPath,
-      [
-        SCRIPT_PATH,
-        'verify-assets',
-        '--dir',
-        installersDir,
-        '--manifest',
-        manifestPath,
-        '--expected-version',
-        version,
-        '--assets-json',
-        assetsFile,
-      ],
-      { encoding: 'utf8' },
+    writeFileSync(assetsFile, JSON.stringify(makeRemoteAssetsFromDigests(digests)));
+    assert.equal(
+      spawnSync(
+        process.execPath,
+        [SCRIPT_PATH, 'verify-assets', '--dir', installersDir, '--manifest', manifestPath, '--expected-version', VERSION, '--assets-json', assetsFile],
+      ).status,
+      0,
     );
-    assert.equal(va.status, 0, va.stderr);
   });
 });

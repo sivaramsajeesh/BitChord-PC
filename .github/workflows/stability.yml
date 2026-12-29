@@ -1,11 +1,36 @@
 name: Stability prerelease
 # Prepared for v1.12.0-stability.3 — NOT published by this edit.
-# Ordinary edits to this workflow without a valid [stability-release] marker
-# skip cleanly in the preflight job (release_requested=false).
+#
+# Push trigger: only a non-merge push to `stability` editing this file whose
+# first line (subject) exactly equals `release(stability): v1.12.0-stability.3`
+# requests a release. Body text, docs examples, reverts, and negations never trigger.
+#
+# workflow_dispatch: GitHub indexes workflow_dispatch in the UI and API only
+# after this workflow file exists on the default branch (`main`). Keep `main`
+# untouched until explicitly authorized.
 on:
   push:
     branches: [stability]
     paths: ['.github/workflows/stability.yml']
+  workflow_dispatch:
+    inputs:
+      confirm_version:
+        description: Must exactly match env.VERSION (1.12.0-stability.3)
+        type: string
+        required: true
+      allow_draft_replace:
+        description: Authorize replacing mismatched or interrupted known draft assets
+        type: boolean
+        required: false
+        default: false
+      macos_mode:
+        description: macOS packaging mode
+        type: choice
+        required: false
+        default: native
+        options:
+          - native
+          - cross-linux-adhoc
 
 permissions:
   contents: read
@@ -20,7 +45,7 @@ env:
 
 jobs:
   preflight:
-    name: Preflight · marker & collision checks
+    name: Preflight · trigger, approval & collision checks
     if: github.repository == 'sivaramsajeesh/BitChord-PC' && github.ref == 'refs/heads/stability'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -28,12 +53,14 @@ jobs:
       run:
         shell: bash
     outputs:
-      release_requested: ${{ steps.marker.outputs.release_requested }}
+      release_requested: ${{ steps.trigger.outputs.release_requested }}
+      allow_draft_replace: ${{ steps.trigger.outputs.allow_draft_replace }}
       mode: ${{ steps.collision.outputs.mode }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 2
 
       - uses: actions/setup-node@v5
         with:
@@ -41,49 +68,96 @@ jobs:
           # Dependency-free job: prevent setup-node from looking up pnpm before pnpm is installed.
           package-manager-cache: false
 
-      - name: Check release marker
-        id: marker
+      - name: Evaluate explicit release trigger
+        id: trigger
         env:
+          EVENT_NAME: ${{ github.event_name }}
           HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          CONFIRM_VERSION: ${{ inputs.confirm_version }}
+          ALLOW_DRAFT_REPLACE_INPUT: ${{ inputs.allow_draft_replace }}
         run: |
           set -euo pipefail
-          printf '%s' "$HEAD_COMMIT_MESSAGE" > "$RUNNER_TEMP/commit-message.txt"
-          node scripts/release-guards.mjs check-marker \
-            --message-file "$RUNNER_TEMP/commit-message.txt" \
-            --out-output "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            allow_replace=false
+            if [[ "$ALLOW_DRAFT_REPLACE_INPUT" == "true" ]]; then allow_replace=true; fi
+            node scripts/release-guards.mjs check-dispatch \
+              --version "$VERSION" \
+              --confirm-version "$CONFIRM_VERSION" \
+              --allow-draft-replace "$allow_replace"
+            {
+              echo "release_requested=true"
+              echo "allow_draft_replace=$allow_replace"
+            } >> "$GITHUB_OUTPUT"
+          else
+            parent_count=$(git rev-list --parents -n 1 "$GITHUB_SHA" | awk '{print NF-1}')
+            printf '%s' "$HEAD_COMMIT_MESSAGE" > "$RUNNER_TEMP/commit-message.txt"
+            node scripts/release-guards.mjs check-marker \
+              --message-file "$RUNNER_TEMP/commit-message.txt" \
+              --expected-version "$VERSION" \
+              --parent-count "$parent_count" \
+              --out-output "$GITHUB_OUTPUT"
+          fi
 
-      - name: Validate version and check tag/release collisions
+      - name: Verify version, environment protection, and tag/release collisions
         id: collision
-        if: steps.marker.outputs.release_requested == 'true'
+        if: steps.trigger.outputs.release_requested == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          CONFIRM_VERSION: ${{ inputs.confirm_version }}
+          ALLOW_DRAFT_REPLACE: ${{ steps.trigger.outputs.allow_draft_replace }}
         run: |
           set -euo pipefail
           node scripts/release-guards.mjs validate-version \
             --version "$VERSION" \
             --require-prerelease
+
+          # Fail closed if the stability-release environment or its protections cannot be verified.
+          gh api "/repos/${GITHUB_REPOSITORY}/environments/stability-release" > "$RUNNER_TEMP/environment.json"
+          custom_policies=$(node -e "const e=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); console.log(e.deployment_branch_policy?.custom_branch_policies === true ? 'true' : 'false')" "$RUNNER_TEMP/environment.json")
+          env_args=(--env-json "$RUNNER_TEMP/environment.json" --name stability-release --expected-branch stability)
+          if [[ "$custom_policies" == "true" ]]; then
+            gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/environments/stability-release/deployment-branch-policies" > "$RUNNER_TEMP/branch-policies.json"
+            env_args+=(--branch-policies-json "$RUNNER_TEMP/branch-policies.json")
+          fi
+          node scripts/release-guards.mjs check-environment "${env_args[@]}"
+
           set +e
-          tag_err=$(gh api "/repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" 2>&1 >/dev/null)
+          gh api "/repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" > "$RUNNER_TEMP/tag-ref.json" 2> "$RUNNER_TEMP/tag-ref.err"
           tag_rc=$?
           set -e
           if [[ $tag_rc -eq 0 ]]; then
+            node -e "const r=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); const exp='refs/tags/v'+process.argv[2]; if(!r||typeof r!=='object'||r.ref!==exp||!/^[0-9a-f]{40}$/.test(r.object?.sha??'')){console.error('Invalid tag ref response');process.exit(1)}" "$RUNNER_TEMP/tag-ref.json" "$VERSION"
             tag_exists=true
-          elif [[ "$tag_err" == *"HTTP 404"* ]]; then
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/tag-ref.err"; then
             tag_exists=false
           else
-            echo "::error::Failed checking tag v${VERSION}: $tag_err"
+            echo "::error::Failed checking tag v${VERSION}: $(cat "$RUNNER_TEMP/tag-ref.err")"
             exit 1
           fi
+
           gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          node scripts/release-guards.mjs preflight \
-            --version "$VERSION" \
-            --sha "$GITHUB_SHA" \
-            --repo "$GITHUB_REPOSITORY" \
-            --ref "$GITHUB_REF" \
-            --message-file "$RUNNER_TEMP/commit-message.txt" \
-            --tag-exists "$tag_exists" \
-            --releases-json "$RUNNER_TEMP/releases.json" \
+          preflight_args=(
+            --version "$VERSION"
+            --sha "$GITHUB_SHA"
+            --repo "$GITHUB_REPOSITORY"
+            --ref "$GITHUB_REF"
+            --expected-repo sivaramsajeesh/BitChord-PC
+            --expected-ref refs/heads/stability
+            --tag-exists "$tag_exists"
+            --releases-json "$RUNNER_TEMP/releases.json"
+            --allow-draft-replace "$ALLOW_DRAFT_REPLACE"
             --out-json "$RUNNER_TEMP/preflight.json"
+          )
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            preflight_args+=(--trigger dispatch --confirm-version "$CONFIRM_VERSION")
+          else
+            parent_count=$(git rev-list --parents -n 1 "$GITHUB_SHA" | awk '{print NF-1}')
+            printf '%s' "$HEAD_COMMIT_MESSAGE" > "$RUNNER_TEMP/commit-message.txt"
+            preflight_args+=(--trigger push --message-file "$RUNNER_TEMP/commit-message.txt" --parent-count "$parent_count")
+          fi
+          node scripts/release-guards.mjs preflight "${preflight_args[@]}"
           mode=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).mode)" "$RUNNER_TEMP/preflight.json")
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
@@ -99,7 +173,7 @@ jobs:
           - { os: windows-latest, target: win, timeout_minutes: 40 }
           # macos-15 is explicit Apple Silicon (arm64); macos-14 retired Nov 2, 2026.
           - { os: macos-15, target: mac, timeout_minutes: 25 }
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target == 'mac' && github.event_name == 'workflow_dispatch' && inputs.macos_mode == 'cross-linux-adhoc' && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     defaults:
       run:
@@ -131,9 +205,16 @@ jobs:
         if: matrix.target == 'linux'
         run: pnpm test
 
-      - name: Test artifact, release guard, and macOS bundle scripts
+      - name: Test artifact, release guard, macOS bundle, and workflow invariants
         if: matrix.target == 'linux'
-        run: node --test scripts/verify-stability-artifacts.test.mjs scripts/release-guards.test.mjs scripts/verify-macos-bundle.test.mjs
+        run: |
+          set -euo pipefail
+          python3 -c 'import yaml' || python3 -m pip install --quiet pyyaml
+          node --test \
+            scripts/verify-stability-artifacts.test.mjs \
+            scripts/release-guards.test.mjs \
+            scripts/verify-macos-bundle.test.mjs \
+            scripts/verify-release-workflow.test.mjs
 
       - name: Install Node headers for native audio engine
         if: matrix.target == 'win'
@@ -151,10 +232,68 @@ jobs:
           pnpm --dir desktop build:app
           if [[ "${{ matrix.target }}" == win ]]; then test -s desktop/out/wasapi_exclusive.node; fi
 
-      - name: Package installers (unsigned, no publish)
+      - name: Package Linux or Windows installers (unsigned, no publish)
+        if: matrix.target != 'mac'
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --${{ matrix.target }} --publish never
+
+      - name: Package native macOS DMGs (ad-hoc, no publish)
+        if: matrix.target == 'mac' && runner.os == 'macOS'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --mac --publish never
+          node scripts/verify-macos-bundle.mjs --app "desktop/release/mac-arm64/BitChord Stability.app" --arch arm64 --allow-non-adhoc
+          node scripts/verify-macos-bundle.mjs --app "desktop/release/mac/BitChord Stability.app" --arch x64 --allow-non-adhoc
+
+      - name: Cross-package macOS DMGs on Linux (opt-in ad-hoc fallback)
+        if: matrix.target == 'mac' && runner.os == 'Linux'
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set -euo pipefail
+          pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --mac dir --arm64 --x64 --publish never -c.mac.identity=null
+          mkdir -p "$RUNNER_TEMP/diskimage"
+          cd "$RUNNER_TEMP/diskimage"
+          curl -fsSL --retry 3 https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz -o signing.tar.gz
+          echo 'dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  signing.tar.gz' | sha256sum -c -
+          tar -xzf signing.tar.gz --strip-components=1 apple-codesign-0.29.0-x86_64-unknown-linux-musl/rcodesign
+          go mod init local/build
+          go get github.com/leaanthony/dmg/dmg@v0.0.0-20260731075144-3d3581c3dfa3
+          go mod verify
+          cat > main.go <<'GO'
+          package main
+          import ("github.com/leaanthony/dmg/dmg"; "os")
+          func main() {
+            err := dmg.Build(dmg.Options{
+              VolumeName: "BitChord Stability",
+              OutputPath: os.Args[2],
+              Files: map[string]string{"BitChord Stability.app": os.Args[1]},
+              AddApplicationsSymlink: true,
+              Window: dmg.WindowConfig{X:200, Y:200, Width:540, Height:380},
+              Icon: dmg.IconConfig{Size:96, TextSize:12, GridSpace:100},
+              IconPositions: map[string]dmg.IconPosition{"BitChord Stability.app":{X:150,Y:180},"Applications":{X:390,Y:180}},
+            })
+            if err != nil { panic(err) }
+          }
+          GO
+          go build -o make-dmg .
+          root="$GITHUB_WORKSPACE/desktop"
+          for arch in arm64 x64; do
+            folder=mac-arm64
+            if [[ "$arch" == x64 ]]; then folder=mac; fi
+            app="$root/release/$folder/BitChord Stability.app"
+            ./rcodesign sign -e "$root/build/entitlements.mac.plist" "$app"
+            node "$GITHUB_WORKSPACE/scripts/verify-macos-bundle.mjs" --app "$app" --arch "$arch"
+            image="$root/release/BitChord-Stability-$VERSION-mac-$arch.dmg"
+            ./make-dmg "$app" "$image"
+            7z t "$image" > "$arch-test.log" || { tail -40 "$arch-test.log"; exit 1; }
+            7z l "$image" > "$arch-list.log"
+            grep 'BitChord Stability.app/Contents/MacOS/BitChord Stability$' "$arch-list.log"
+            grep 'BitChord Stability.app/Contents/Resources/app.asar$' "$arch-list.log"
+          done
 
       - name: Verify produced target installers
         run: |
@@ -298,39 +437,61 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
           HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          CONFIRM_VERSION: ${{ inputs.confirm_version }}
+          ALLOW_DRAFT_REPLACE: ${{ needs.preflight.outputs.allow_draft_replace }}
+          MACOS_MODE: ${{ inputs.macos_mode }}
         run: |
           set -euo pipefail
           tag="v$VERSION"
-          printf '%s' "$HEAD_COMMIT_MESSAGE" > "$RUNNER_TEMP/commit-message.txt"
 
           node scripts/release-guards.mjs validate-version \
             --version "$VERSION" \
             --require-prerelease
 
           set +e
-          tag_err=$(gh api "/repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" 2>&1 >/dev/null)
+          gh api "/repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" > "$RUNNER_TEMP/tag-ref.json" 2> "$RUNNER_TEMP/tag-ref.err"
           tag_rc=$?
           set -e
           if [[ $tag_rc -eq 0 ]]; then
+            node -e "const r=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); const exp='refs/tags/'+process.argv[2]; if(!r||typeof r!=='object'||r.ref!==exp||!/^[0-9a-f]{40}$/.test(r.object?.sha??'')){console.error('Invalid tag ref response');process.exit(1)}" "$RUNNER_TEMP/tag-ref.json" "$tag"
             tag_exists=true
-          elif [[ "$tag_err" == *"HTTP 404"* ]]; then
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/tag-ref.err"; then
             tag_exists=false
           else
-            echo "::error::Failed checking tag ${tag}: $tag_err"
+            echo "::error::Failed checking tag ${tag}: $(cat "$RUNNER_TEMP/tag-ref.err")"
             exit 1
           fi
 
           gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
-          node scripts/release-guards.mjs preflight \
-            --version "$VERSION" \
-            --sha "$GITHUB_SHA" \
-            --repo "$GITHUB_REPOSITORY" \
-            --ref "$GITHUB_REF" \
-            --message-file "$RUNNER_TEMP/commit-message.txt" \
-            --tag-exists "$tag_exists" \
-            --releases-json "$RUNNER_TEMP/releases.json" \
+          preflight_args=(
+            --version "$VERSION"
+            --sha "$GITHUB_SHA"
+            --repo "$GITHUB_REPOSITORY"
+            --ref "$GITHUB_REF"
+            --expected-repo sivaramsajeesh/BitChord-PC
+            --expected-ref refs/heads/stability
+            --tag-exists "$tag_exists"
+            --releases-json "$RUNNER_TEMP/releases.json"
+            --dir artifacts/installers
+            --manifest artifacts/SHA256SUMS
+            --allow-draft-replace "$ALLOW_DRAFT_REPLACE"
             --out-json "$RUNNER_TEMP/preflight.json"
+          )
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            preflight_args+=(--trigger dispatch --confirm-version "$CONFIRM_VERSION")
+          else
+            parent_count=$(git rev-list --parents -n 1 "$GITHUB_SHA" | awk '{print NF-1}')
+            printf '%s' "$HEAD_COMMIT_MESSAGE" > "$RUNNER_TEMP/commit-message.txt"
+            preflight_args+=(--trigger push --message-file "$RUNNER_TEMP/commit-message.txt" --parent-count "$parent_count")
+          fi
+          node scripts/release-guards.mjs preflight "${preflight_args[@]}"
+
+          mac_note="macOS DMGs were structurally verified with \`verify-macos-bundle.mjs\` (main executable, nested helpers, frameworks, dylibs, native modules, CPU arch, and \`app.asar\`). They are ad-hoc signed, NOT Developer ID signed or notarized, and have NOT been Gatekeeper-assessed or run natively on macOS unless stated otherwise."
+          if [[ "$MACOS_MODE" == "cross-linux-adhoc" ]]; then
+            mac_note="macOS DMGs were cross-packaged on Linux (opt-in ad-hoc fallback) and structurally verified with \`verify-macos-bundle.mjs\`. They are NOT Developer ID signed, NOT notarized, and have NOT been tested on native macOS hardware."
+          fi
 
           cat > "$RUNNER_TEMP/notes.md" <<NOTES
           Unofficial BitChord Stability prerelease (${VERSION}), isolated from upstream BitChord PC.
@@ -339,7 +500,7 @@ jobs:
 
           **Isolation & updates** — Uses separate \`BitChord Stability\` app identity, profile, and \`Music/BitChord-Stability\` data folders. Automatic upstream update offers are disabled. Settings provides an opt-in, copy-only importer for non-secret preferences and optional audio models.
 
-          **Testing limitations** — Windows and Linux installers are unsigned. macOS installers are ad-hoc signed and not notarized. Listen Together requires a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing.
+          **Testing limitations** — Windows and Linux installers are unsigned. ${mac_note} Listen Together requires a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing.
           NOTES
 
           files=(
@@ -363,8 +524,12 @@ jobs:
             api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
           elif [[ "$mode" == "recover-draft" ]]; then
             api=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).apiUrl)" "$RUNNER_TEMP/preflight.json")
-            stale_ids=$(node -e "for (const a of JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).staleAssets) console.log(a.id)" "$RUNNER_TEMP/preflight.json")
-            for id in $stale_ids; do
+            replace_ids=$(node -e "const p=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); for (const a of (p.replaceAssets ?? [])) console.log(a.id)" "$RUNNER_TEMP/preflight.json")
+            if [[ -n "$replace_ids" && "$ALLOW_DRAFT_REPLACE" != "true" ]]; then
+              echo "::error::Refusing to replace draft assets without allow_draft_replace=true"
+              exit 1
+            fi
+            for id in $replace_ids; do
               gh api --method DELETE "/repos/${GITHUB_REPOSITORY}/releases/assets/${id}"
             done
             gh api --method PATCH "$api" \
@@ -372,7 +537,18 @@ jobs:
               -F prerelease=true \
               -f name="BitChord Stability $VERSION" \
               -F body=@"$RUNNER_TEMP/notes.md" >/dev/null
-            gh release upload "$tag" "${files[@]}"
+            upload_paths=()
+            while IFS= read -r name; do
+              [[ -n "$name" ]] || continue
+              if [[ "$name" == "SHA256SUMS" ]]; then
+                upload_paths+=("artifacts/SHA256SUMS")
+              else
+                upload_paths+=("artifacts/installers/${name}")
+              fi
+            done < <(node -e "const p=JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')); for (const n of (p.uploadNames ?? [])) console.log(n)" "$RUNNER_TEMP/preflight.json")
+            if [[ ${#upload_paths[@]} -gt 0 ]]; then
+              gh release upload "$tag" "${upload_paths[@]}"
+            fi
           else
             echo "::error::Unexpected preflight mode: $mode"
             exit 1
