@@ -1,6 +1,7 @@
 name: Stability prerelease
-# For a new prerelease, bump VERSION and include [stability-release] in the commit message.
-# Ordinary branch pushes do not publish.
+# Prepared for v1.12.0-stability.3 — NOT published by this edit.
+# Ordinary edits to this workflow without a valid [stability-release] marker
+# skip cleanly in the preflight job (release_requested=false).
 on:
   push:
     branches: [stability]
@@ -8,23 +9,98 @@ on:
 
 permissions:
   contents: read
+
+# Never cancel an in-flight release publication mid-upload/flip.
 concurrency:
   group: stability-prerelease
-  cancel-in-progress: true
+  cancel-in-progress: false
+
 env:
-  VERSION: 1.12.0-stability.1
+  VERSION: 1.12.0-stability.3
+
 jobs:
+  preflight:
+    name: Preflight · marker & collision checks
+    if: github.repository == 'sivaramsajeesh/BitChord-PC' && github.ref == 'refs/heads/stability'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      release_requested: ${{ steps.marker.outputs.release_requested }}
+      mode: ${{ steps.collision.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          # Dependency-free job: prevent setup-node from looking up pnpm before pnpm is installed.
+          package-manager-cache: false
+
+      - name: Check release marker
+        id: marker
+        env:
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$HEAD_COMMIT_MESSAGE" > "$RUNNER_TEMP/commit-message.txt"
+          node scripts/release-guards.mjs check-marker \
+            --message-file "$RUNNER_TEMP/commit-message.txt" \
+            --out-output "$GITHUB_OUTPUT"
+
+      - name: Validate version and check tag/release collisions
+        id: collision
+        if: steps.marker.outputs.release_requested == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/release-guards.mjs validate-version \
+            --version "$VERSION" \
+            --require-prerelease
+          set +e
+          tag_err=$(gh api "/repos/${GITHUB_REPOSITORY}/git/ref/tags/v${VERSION}" 2>&1 >/dev/null)
+          tag_rc=$?
+          set -e
+          if [[ $tag_rc -eq 0 ]]; then
+            tag_exists=true
+          elif [[ "$tag_err" == *"HTTP 404"* ]]; then
+            tag_exists=false
+          else
+            echo "::error::Failed checking tag v${VERSION}: $tag_err"
+            exit 1
+          fi
+          gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          node scripts/release-guards.mjs preflight \
+            --version "$VERSION" \
+            --sha "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" \
+            --message-file "$RUNNER_TEMP/commit-message.txt" \
+            --tag-exists "$tag_exists" \
+            --releases-json "$RUNNER_TEMP/releases.json" \
+            --out-json "$RUNNER_TEMP/preflight.json"
+          mode=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).mode)" "$RUNNER_TEMP/preflight.json")
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
   package:
-    if: github.repository == 'sivaramsajeesh/BitChord-PC' && contains(github.event.head_commit.message, '[stability-release]')
+    name: Package · ${{ matrix.os }}
+    needs: preflight
+    if: needs.preflight.outputs.release_requested == 'true' && github.repository == 'sivaramsajeesh/BitChord-PC' && github.ref == 'refs/heads/stability'
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: win }
-          - { os: ubuntu-latest, target: linux }
-          - { os: macos-latest, target: mac }
+          - { os: ubuntu-latest, target: linux, timeout_minutes: 30 }
+          - { os: windows-latest, target: win, timeout_minutes: 40 }
+          # macos-15 is explicit Apple Silicon (arm64); macos-14 retired Nov 2, 2026.
+          - { os: macos-15, target: mac, timeout_minutes: 25 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.timeout_minutes }}
     defaults:
       run:
         shell: bash
@@ -32,80 +108,281 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+
+      # Install pnpm from package.json's packageManager before setup-node caches it.
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - run: npm install -g pnpm@11.25.0
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @bitchord/extension postinstall
-      - if: runner.os == 'Linux'
-        run: pnpm typecheck && pnpm test
-      - if: runner.os == 'Windows'
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prepare extension types
+        run: pnpm --filter @bitchord/extension postinstall
+
+      - name: Typecheck
+        if: matrix.target == 'linux'
+        run: pnpm typecheck
+
+      - name: Test
+        if: matrix.target == 'linux'
+        run: pnpm test
+
+      - name: Test artifact, release guard, and macOS bundle scripts
+        if: matrix.target == 'linux'
+        run: node --test scripts/verify-stability-artifacts.test.mjs scripts/release-guards.test.mjs scripts/verify-macos-bundle.test.mjs
+
+      - name: Install Node headers for native audio engine
+        if: matrix.target == 'win'
         run: npx --yes node-gyp install
-      - name: Build desktop
-        working-directory: desktop
+
+      - name: Build desktop and renderer
         env:
           BITCHORD_CUSTOM_SERVER_ONLY: '1'
           BITCHORD_APP_FLAVOR: stability
           BITCHORD_UPDATE_REPO: sivaramsajeesh/BitChord-PC
           BITCHORD_UPDATE_CHANNEL: disabled
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
-          npm pkg set version="$VERSION"
-          pnpm run build:app
-          if [[ "$RUNNER_OS" == Windows ]]; then test -s out/wasapi_exclusive.node; fi
-          pnpm exec electron-builder --config electron-builder.stability.yml --${{ matrix.target }} --publish never
-      - uses: actions/upload-artifact@v6
+          set -euo pipefail
+          npm --prefix desktop pkg set version="$VERSION"
+          pnpm --dir desktop build:app
+          if [[ "${{ matrix.target }}" == win ]]; then test -s desktop/out/wasapi_exclusive.node; fi
+
+      - name: Package installers (unsigned, no publish)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: pnpm --dir desktop exec electron-builder --config electron-builder.stability.yml --${{ matrix.target }} --publish never
+
+      - name: Verify produced target installers
+        run: |
+          set -euo pipefail
+          node scripts/verify-stability-artifacts.mjs \
+            --dir desktop/release \
+            --target "${{ matrix.target }}" \
+            --expected-version "$VERSION" \
+            --allow-builder-extras
+
+      - name: Upload Linux installers
+        if: matrix.target == 'linux'
+        uses: actions/upload-artifact@v6
         with:
-          name: installer-${{ matrix.target }}
+          name: installer-linux
           if-no-files-found: error
           compression-level: 0
           path: |
-            desktop/release/*.exe
-            desktop/release/*.dmg
-            desktop/release/*.deb
-            desktop/release/*.AppImage
-  publish:
-    needs: package
+            desktop/release/BitChord-Stability-${{ env.VERSION }}-linux-amd64.deb
+            desktop/release/BitChord-Stability-${{ env.VERSION }}-linux-x86_64.AppImage
+
+      - name: Upload Windows installer
+        if: matrix.target == 'win'
+        uses: actions/upload-artifact@v6
+        with:
+          name: installer-win
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/BitChord-Stability-${{ env.VERSION }}-win-x64.exe
+
+      - name: Upload macOS installers
+        if: matrix.target == 'mac'
+        uses: actions/upload-artifact@v6
+        with:
+          name: installer-mac
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            desktop/release/BitChord-Stability-${{ env.VERSION }}-mac-arm64.dmg
+            desktop/release/BitChord-Stability-${{ env.VERSION }}-mac-x64.dmg
+
+  verify:
+    name: Verify installers & checksums
+    needs: [preflight, package]
+    if: needs.preflight.outputs.release_requested == 'true' && github.repository == 'sivaramsajeesh/BitChord-PC' && github.ref == 'refs/heads/stability'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download packaged installers
+        uses: actions/download-artifact@v7
         with:
           pattern: installer-*
-          path: installers
+          path: artifacts/installers
           merge-multiple: true
-      - name: Verify installers and publish the prerelease
-        working-directory: installers
+
+      - name: Verify exact 5 installers and generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          node scripts/verify-stability-artifacts.mjs \
+            --dir artifacts/installers \
+            --expected-version "$VERSION" \
+            --out artifacts/SHA256SUMS
+          node scripts/verify-stability-artifacts.mjs \
+            --dir artifacts/installers \
+            --check artifacts/SHA256SUMS \
+            --expected-version "$VERSION"
+          (cd artifacts/installers && sha256sum -c ../SHA256SUMS)
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-bundle
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          path: |
+            artifacts/installers/BitChord-Stability-${{ env.VERSION }}-linux-amd64.deb
+            artifacts/installers/BitChord-Stability-${{ env.VERSION }}-linux-x86_64.AppImage
+            artifacts/installers/BitChord-Stability-${{ env.VERSION }}-mac-arm64.dmg
+            artifacts/installers/BitChord-Stability-${{ env.VERSION }}-mac-x64.dmg
+            artifacts/installers/BitChord-Stability-${{ env.VERSION }}-win-x64.exe
+            artifacts/SHA256SUMS
+
+  publish:
+    name: Publish prerelease
+    needs: [preflight, verify]
+    if: needs.preflight.outputs.release_requested == 'true' && github.repository == 'sivaramsajeesh/BitChord-PC' && github.ref == 'refs/heads/stability'
+    # Explicit GitHub Environment approval gate (configure required reviewers and branch rule: stability).
+    environment: stability-release
+    concurrency:
+      group: stability-release-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Download verified release bundle
+        uses: actions/download-artifact@v7
+        with:
+          name: release-bundle
+          path: artifacts
+
+      - name: Re-verify installers and SHA256SUMS before any GitHub write
+        run: |
+          set -euo pipefail
+          node scripts/verify-stability-artifacts.mjs \
+            --dir artifacts/installers \
+            --check artifacts/SHA256SUMS \
+            --expected-version "$VERSION"
+          (cd artifacts/installers && sha256sum -c ../SHA256SUMS)
+
+      - name: Preflight, upload draft, verify remote assets, and publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          HEAD_COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
-          for pattern in \
-            "BitChord-Stability-${VERSION}-win-x64.exe" \
-            "BitChord-Stability-${VERSION}-mac-arm64.dmg" \
-            "BitChord-Stability-${VERSION}-mac-x64.dmg" \
-            "BitChord-Stability-${VERSION}-linux-amd64.deb" \
-            "BitChord-Stability-${VERSION}-linux-x86_64.AppImage"; do
-            files=( $pattern )
-            [[ ${#files[@]} == 1 ]] && test -s "${files[0]}" || exit 1
-          done
-          sha256sum -- * > SHA256SUMS
-          sha256sum -c SHA256SUMS
           tag="v$VERSION"
-          cat > ../notes.md <<'NOTES'
-          Unofficial BitChord PC stability build based on v1.12. Includes fixes for startup and tray failures, settings recovery, download filenames, library scans and BitChord Connect synchronization.
+          printf '%s' "$HEAD_COMMIT_MESSAGE" > "$RUNNER_TEMP/commit-message.txt"
 
-          **Downloads** — Windows x64 EXE, Linux x64 AppImage or DEB, macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads with SHA256SUMS.
+          node scripts/release-guards.mjs validate-version \
+            --version "$VERSION" \
+            --require-prerelease
 
-          **Testing limitations** — Windows and Linux builds are unsigned. macOS builds are ad-hoc signed and not notarized. Listen Together needs a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing. This fork uses its own isolated BitChord Stability app identity and data directories (with an opt-in, copy-only importer in Settings for non-secret preferences and optional audio models).
+          set +e
+          tag_err=$(gh api "/repos/${GITHUB_REPOSITORY}/git/ref/tags/${tag}" 2>&1 >/dev/null)
+          tag_rc=$?
+          set -e
+          if [[ $tag_rc -eq 0 ]]; then
+            tag_exists=true
+          elif [[ "$tag_err" == *"HTTP 404"* ]]; then
+            tag_exists=false
+          else
+            echo "::error::Failed checking tag ${tag}: $tag_err"
+            exit 1
+          fi
+
+          gh api --paginate --slurp "/repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          node scripts/release-guards.mjs preflight \
+            --version "$VERSION" \
+            --sha "$GITHUB_SHA" \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref "$GITHUB_REF" \
+            --message-file "$RUNNER_TEMP/commit-message.txt" \
+            --tag-exists "$tag_exists" \
+            --releases-json "$RUNNER_TEMP/releases.json" \
+            --out-json "$RUNNER_TEMP/preflight.json"
+
+          cat > "$RUNNER_TEMP/notes.md" <<NOTES
+          Unofficial BitChord Stability prerelease (${VERSION}), isolated from upstream BitChord PC.
+
+          **Downloads** — Windows x64 EXE, Linux x64 DEB or AppImage, and macOS DMG for Apple silicon (arm64) or Intel (x64). Verify downloads against \`SHA256SUMS\`.
+
+          **Isolation & updates** — Uses separate \`BitChord Stability\` app identity, profile, and \`Music/BitChord-Stability\` data folders. Automatic upstream update offers are disabled. Settings provides an opt-in, copy-only importer for non-secret preferences and optional audio models.
+
+          **Testing limitations** — Windows and Linux installers are unsigned. macOS installers are ad-hoc signed and not notarized. Listen Together requires a custom server. Last.fm and add-ons requiring BitChord authentication are unavailable. Back up your library and settings before testing.
           NOTES
-          gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" --title "BitChord PC $VERSION" --notes-file ../notes.md ./*
-          api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
-          gh api "$api/assets" --jq '.[] | [.name,.digest] | @tsv' | sort > ../remote
-          sha256sum -- * | awk '{print $2 "\tsha256:" $1}' | sort > ../local
-          diff -u ../local ../remote
+
+          files=(
+            "artifacts/installers/BitChord-Stability-${VERSION}-linux-amd64.deb"
+            "artifacts/installers/BitChord-Stability-${VERSION}-linux-x86_64.AppImage"
+            "artifacts/installers/BitChord-Stability-${VERSION}-mac-arm64.dmg"
+            "artifacts/installers/BitChord-Stability-${VERSION}-mac-x64.dmg"
+            "artifacts/installers/BitChord-Stability-${VERSION}-win-x64.exe"
+            "artifacts/SHA256SUMS"
+          )
+
+          mode=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).mode)" "$RUNNER_TEMP/preflight.json")
+          if [[ "$mode" == "create-draft" ]]; then
+            gh release create "$tag" \
+              --draft \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "BitChord Stability $VERSION" \
+              --notes-file "$RUNNER_TEMP/notes.md" \
+              "${files[@]}"
+            api=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
+          elif [[ "$mode" == "recover-draft" ]]; then
+            api=$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).apiUrl)" "$RUNNER_TEMP/preflight.json")
+            stale_ids=$(node -e "for (const a of JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).staleAssets) console.log(a.id)" "$RUNNER_TEMP/preflight.json")
+            for id in $stale_ids; do
+              gh api --method DELETE "/repos/${GITHUB_REPOSITORY}/releases/assets/${id}"
+            done
+            gh api --method PATCH "$api" \
+              -F draft=true \
+              -F prerelease=true \
+              -f name="BitChord Stability $VERSION" \
+              -F body=@"$RUNNER_TEMP/notes.md" >/dev/null
+            gh release upload "$tag" "${files[@]}"
+          else
+            echo "::error::Unexpected preflight mode: $mode"
+            exit 1
+          fi
+
+          gh api --paginate --slurp "$api/assets" > "$RUNNER_TEMP/remote-assets.json"
+          node scripts/release-guards.mjs verify-assets \
+            --dir artifacts/installers \
+            --manifest artifacts/SHA256SUMS \
+            --expected-version "$VERSION" \
+            --assets-json "$RUNNER_TEMP/remote-assets.json"
+
           gh api --method PATCH "$api" -F draft=false -F prerelease=true -f make_latest=false --jq .html_url
