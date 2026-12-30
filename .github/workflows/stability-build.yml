@@ -186,6 +186,14 @@ jobs:
             --expected-version "$BUILD_VERSION" \
             --allow-builder-extras
 
+      - name: Verify Debian package identity
+        if: matrix.target == 'linux'
+        run: |
+          set -euo pipefail
+          deb="desktop/release/BitChord-Stability-${BUILD_VERSION}-linux-amd64.deb"
+          test "$(dpkg-deb --field "$deb" Package)" = bitchord-stability
+          test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+
       - name: Upload Linux installers
         if: matrix.target == 'linux'
         uses: actions/upload-artifact@v6

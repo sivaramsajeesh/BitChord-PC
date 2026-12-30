@@ -16,3 +16,7 @@ nsis:
 
 linux:
   executableName: bitchord-stability
+
+# The scoped npm name otherwise falls back to the display name, which contains a space.
+deb:
+  packageName: bitchord-stability

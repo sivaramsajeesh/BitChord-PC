@@ -349,3 +349,12 @@ describe('.github/workflows/stability-build.yml parity', () => {
     assert.match(verifyAll.run, /sha256sum -c \.\.\/SHA256SUMS/);
   });
 });
+
+describe('Stability Linux packaging', () => {
+  it('uses the fork executable name as a valid Debian package ID', () => {
+    const config = loadYaml(resolve(REPO_ROOT, 'desktop/electron-builder.stability.yml'));
+    assert.equal(config.deb?.packageName, 'bitchord-stability');
+    assert.equal(config.deb.packageName, config.linux.executableName);
+    assert.equal(config.productName, 'BitChord Stability');
+  });
+});
