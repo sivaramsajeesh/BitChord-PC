@@ -128,22 +128,29 @@ export function hasLocalDownload(videoId: string): boolean {
  */
 export async function resolveLocalDownload(videoId: string): Promise<ResolvedLocalDownload | null> {
   if (!desktop?.downloads) return null;
-  const savedPath = useDownloads.getState().downloaded[videoId];
-  if (!savedPath) return null;
-  if (desktop.downloads.exists) {
-    const stillThere = await desktop.downloads.exists(savedPath).catch(() => true);
-    if (!stillThere) {
-      setDownloadedEntry(videoId, null);
-      return null;
+  // Retry once if a save or rescan replaced this entry during IPC. Under
+  // repeated changes let the caller fall back without pruning an unchecked file.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const snapshot = useDownloads.getState();
+    const savedPath = snapshot.downloaded[videoId];
+    if (!savedPath) return null;
+    const meta = snapshot.meta[videoId] ?? null;
+    if (desktop.downloads.exists) {
+      const stillThere = await desktop.downloads.exists(savedPath).catch(() => true);
+      const current = useDownloads.getState();
+      if (current.downloaded[videoId] !== savedPath || (current.meta[videoId] ?? null) !== meta) continue;
+      if (!stillThere) {
+        setDownloadedEntry(videoId, null);
+        return null;
+      }
     }
+    return {
+      videoId,
+      path: savedPath,
+      url: localDownloadUrlForPath(savedPath),
+      ext: meta?.ext || savedPath.split('.').pop()?.toLowerCase() || 'm4a',
+      meta,
+    };
   }
-  const meta = useDownloads.getState().meta[videoId] ?? null;
-  const extFromPath = savedPath.split('.').pop()?.toLowerCase() ?? 'm4a';
-  return {
-    videoId,
-    path: savedPath,
-    url: localDownloadUrlForPath(savedPath),
-    ext: meta?.ext || extFromPath,
-    meta,
-  };
+  return null;
 }

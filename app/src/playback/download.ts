@@ -154,10 +154,7 @@ export function clearDownloadFailure(videoId: string): void {
 }
 
 export async function verifyDownloadedTrack(videoId: string): Promise<void> {
-  const savedPath = useDownloads.getState().downloaded[videoId];
-  if (!savedPath || !desktop?.downloads?.exists) return;
-  const stillThere = await desktop.downloads.exists(savedPath).catch(() => true);
-  if (!stillThere && useDownloads.getState().downloaded[videoId] === savedPath) setDownloadedEntry(videoId, null);
+  await resolveLocalDownload(videoId);
 }
 
 /** Removes multiple downloaded tracks and their lyrics/animated-art sidecars cleanly. */

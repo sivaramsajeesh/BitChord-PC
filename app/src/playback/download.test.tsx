@@ -127,6 +127,7 @@ import {
   probeAudioExtension,
   removeAlbumDownloads,
   removeDownloadsByIds,
+  resolveLocalDownload,
   syncDownloadsWithDisk,
   verifyDownloadedTrack,
   setDownloadSettings,
@@ -244,7 +245,7 @@ beforeEach(() => {
   mockDesktopFindAnimatedArt.mockReset();
   mockDesktopFindAnimatedArt.mockResolvedValue(null);
   mockDesktopList.mockReset();
-  mockDesktopExists.mockResolvedValue(true);
+  mockDesktopExists.mockReset().mockResolvedValue(true);
   mockDesktopRemove.mockResolvedValue(true);
   mockDesktopReveal.mockReset();
   mockFetchTrackAudio.mockReset();
@@ -777,6 +778,69 @@ describe('download index consistency', () => {
     useDownloads.setState({ downloaded: { a: 'new.mp3' } });
     await checking;
     expect(useDownloads.getState().downloaded.a).toBe('new.mp3');
+  });
+
+  it.each([false, true])('rechecks a replacement before local playback when the old check returns %s', async (exists) => {
+    const entry = { track, ext: 'flac', sizeBytes: 42, downloadedAt: 15 };
+    useDownloads.setState({ downloaded: { a: 'old.mp3' }, meta: {} });
+    mockDesktopExists.mockResolvedValueOnce(exists);
+    const resolving = resolveLocalDownload('a');
+    useDownloads.setState({ downloaded: { a: 'new.flac' }, meta: { a: entry } });
+    expect(await resolving).toMatchObject({
+      path: 'new.flac', url: 'bitchord-local://track/new.flac', ext: 'flac', meta: entry,
+    });
+    expect(mockDesktopExists.mock.calls).toEqual([['old.mp3'], ['new.flac']]);
+    expect(useDownloads.getState().downloaded.a).toBe('new.flac');
+    expect(useDownloads.getState().meta.a).toBe(entry);
+  });
+
+  it('preserves a fresh download that reused the same filename', async () => {
+    const entry = { track, ext: 'mp3', sizeBytes: 42, downloadedAt: 15 };
+    useDownloads.setState({ downloaded: { a: 'song.mp3' }, meta: {} });
+    mockDesktopExists.mockResolvedValueOnce(false);
+    const checking = verifyDownloadedTrack('a');
+    useDownloads.setState({ downloaded: { a: 'song.mp3' }, meta: { a: entry } });
+    await checking;
+    expect(mockDesktopExists).toHaveBeenCalledTimes(2);
+    expect(useDownloads.getState().meta.a).toBe(entry);
+  });
+
+  it('stops retrying without pruning a continuously changing entry', async () => {
+    useDownloads.setState({ downloaded: { a: 'old.mp3' } });
+    mockDesktopExists.mockResolvedValueOnce(false).mockImplementationOnce(async () => {
+      useDownloads.setState({ downloaded: { a: 'latest.mp3' } });
+      return false;
+    });
+    const resolving = resolveLocalDownload('a');
+    useDownloads.setState({ downloaded: { a: 'replacement.mp3' } });
+    expect(await resolving).toBeNull();
+    expect(mockDesktopExists).toHaveBeenCalledTimes(2);
+    expect(useDownloads.getState().downloaded.a).toBe('latest.mp3');
+  });
+
+  it('does not play a file removed during verification', async () => {
+    useDownloads.setState({ downloaded: { a: 'old.mp3' } });
+    const resolving = resolveLocalDownload('a');
+    useDownloads.setState({ downloaded: {}, meta: {} });
+    expect(await resolving).toBeNull();
+  });
+
+  it('keeps the local playback candidate when the desktop check rejects', async () => {
+    useDownloads.setState({ downloaded: { a: 'saved.mp3' }, meta: {} });
+    mockDesktopExists.mockRejectedValueOnce(new Error('IPC unavailable'));
+    expect(await resolveLocalDownload('a')).toMatchObject({ path: 'saved.mp3', ext: 'mp3' });
+    expect(useDownloads.getState().downloaded.a).toBe('saved.mp3');
+  });
+
+  it('clears a confirmed missing file and its persisted metadata', async () => {
+    const entry = { track, ext: 'mp3', sizeBytes: 1, downloadedAt: 12 };
+    useDownloads.setState({ downloaded: { a: 'old.mp3' }, meta: { a: entry } });
+    mockDesktopExists.mockResolvedValueOnce(false);
+    expect(await resolveLocalDownload('a')).toBeNull();
+    expect(useDownloads.getState().downloaded).toEqual({});
+    expect(useDownloads.getState().meta).toEqual({});
+    expect(localStorage.getItem('bitchord:downloaded-tracks')).toBe('{}');
+    expect(localStorage.getItem('bitchord:downloaded-meta')).toBe('{}');
   });
 
   it('keeps a new path if an older removal completes late', async () => {
