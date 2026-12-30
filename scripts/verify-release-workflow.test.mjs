@@ -248,3 +248,104 @@ describe('.github/workflows/stability.yml structural invariants', () => {
     );
   });
 });
+
+describe('.github/workflows/stability-build.yml parity', () => {
+  const buildText = readFileSync(BUILD_YML_PATH, 'utf8');
+
+  it('stays strictly read-only with zero publication triggers or environment approvals', () => {
+    assert.deepEqual(buildOnly.permissions, { contents: 'read' });
+    assert.equal(buildOnly.jobs.build.permissions, undefined);
+    assert.equal(buildOnly.jobs.checksums.permissions, undefined);
+    assert.equal(buildOnly.jobs.build.environment, undefined);
+    assert.equal(buildOnly.jobs.checksums.environment, undefined);
+    assert.doesNotMatch(buildText, /contents:\s*write/);
+    assert.doesNotMatch(buildText, /gh release/);
+    assert.doesNotMatch(buildText, /release\(stability\):/);
+    assert.doesNotMatch(buildText, /\[stability-release\]/);
+
+    const triggers = buildOnly.on ?? buildOnly['true'];
+    assert.deepEqual(triggers.push, { branches: ['stability-validate/**'] });
+    assert.ok(triggers.workflow_dispatch);
+  });
+
+  it('keeps pnpm/Node setup parity, package-manager-cache: false on checksums, and persist-credentials: false', () => {
+    const buildSteps = buildOnly.jobs.build.steps;
+    const findUses = (steps, prefix) => steps.findIndex((s) => typeof s.uses === 'string' && s.uses.startsWith(prefix));
+    const pnpmIdx = findUses(buildSteps, 'pnpm/action-setup@v4');
+    const nodeIdx = findUses(buildSteps, 'actions/setup-node@v5');
+    assert.ok(pnpmIdx >= 0 && nodeIdx > pnpmIdx);
+    assert.equal(buildSteps[nodeIdx].with['node-version'], 24);
+    assert.equal(buildSteps[nodeIdx].with.cache, 'pnpm');
+
+    const checksumNode = buildOnly.jobs.checksums.steps.find((s) => s.uses === 'actions/setup-node@v5');
+    assert.ok(checksumNode);
+    assert.equal(checksumNode.with['node-version'], 24);
+    assert.equal(checksumNode.with['package-manager-cache'], false);
+
+    for (const jobName of ['build', 'checksums']) {
+      const checkout = buildOnly.jobs[jobName].steps.find((s) => s.uses === 'actions/checkout@v5');
+      assert.ok(checkout, `${jobName} missing actions/checkout@v5`);
+      assert.equal(checkout.with?.['persist-credentials'], false, `${jobName} must set persist-credentials: false`);
+    }
+  });
+
+  it('runs PyYAML, bash -n check-release-environment.sh, and all 4 script test suites on Linux', () => {
+    const step = buildOnly.jobs.build.steps.find((s) => typeof s.name === 'string' && s.name.includes('workflow invariants'));
+    assert.ok(step, 'missing Linux release script/workflow test step');
+    assert.equal(step.if, "matrix.target == 'linux' && (github.event_name == 'push' || inputs.run_tests)");
+    assert.match(step.run, /import yaml/);
+    assert.match(step.run, /bash -n scripts\/check-release-environment\.sh/);
+    for (const file of [
+      'scripts/verify-stability-artifacts.test.mjs',
+      'scripts/release-guards.test.mjs',
+      'scripts/verify-macos-bundle.test.mjs',
+      'scripts/verify-release-workflow.test.mjs',
+    ]) {
+      assert.ok(step.run.includes(file), `Linux build-only tests missing ${file}`);
+    }
+  });
+
+  it('verifies native and cross-packaged macOS bundles with verify-macos-bundle.mjs', () => {
+    const steps = buildOnly.jobs.build.steps;
+    const pkgStep = steps.find((s) => s.name === 'Package installers (no publish)');
+    assert.match(pkgStep.run, /--publish never/);
+
+    const nativeVerify = steps.find((s) => s.name === 'Verify native macOS bundles');
+    assert.ok(nativeVerify, 'missing native macOS bundle verification step');
+    assert.equal(nativeVerify.if, "matrix.target == 'mac' && runner.os == 'macOS'");
+    assert.match(nativeVerify.run, /verify-macos-bundle\.mjs --app "desktop\/release\/mac-arm64\/BitChord Stability\.app" --arch arm64 --allow-non-adhoc/);
+    assert.match(nativeVerify.run, /verify-macos-bundle\.mjs --app "desktop\/release\/mac\/BitChord Stability\.app" --arch x64 --allow-non-adhoc/);
+
+    const crossMac = steps.find((s) => s.name === 'Cross-package both macOS DMGs on Linux (ad-hoc, no notarization)');
+    assert.equal(crossMac.if, "matrix.target == 'mac' && runner.os == 'Linux'");
+    assert.match(crossMac.run, /dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002/);
+    assert.match(crossMac.run, /github\.com\/leaanthony\/dmg\/dmg@v0\.0\.0-20260731075144-3d3581c3dfa3/);
+    assert.match(crossMac.run, /go mod verify/);
+    assert.match(crossMac.run, /verify-macos-bundle\.mjs" --app "\$app" --arch "\$arch"/);
+    assert.doesNotMatch(crossMac.run, /--allow-non-adhoc/);
+    assert.doesNotMatch(crossMac.run, /cffaedfe/);
+  });
+
+  it('retains per-target --allow-builder-extras, exact uploads, and 5-file SHA256SUMS verification', () => {
+    const steps = buildOnly.jobs.build.steps;
+    const verifyTarget = steps.find((s) => s.name === 'Verify produced target installers');
+    assert.match(verifyTarget.run, /scripts\/verify-stability-artifacts\.mjs/);
+    assert.match(verifyTarget.run, /--allow-builder-extras/);
+    assert.match(verifyTarget.run, /--expected-version "\$BUILD_VERSION"/);
+
+    const uploadNames = steps
+      .filter((s) => s.uses === 'actions/upload-artifact@v6')
+      .map((s) => s.with.name)
+      .sort();
+    assert.deepEqual(uploadNames, ['stability-build-linux', 'stability-build-mac', 'stability-build-win']);
+
+    const checksumSteps = buildOnly.jobs.checksums.steps;
+    const dl = checksumSteps.find((s) => s.uses === 'actions/download-artifact@v7');
+    assert.equal(dl.with['merge-multiple'], true);
+    assert.equal(dl.with.path, 'artifacts/installers');
+    const verifyAll = checksumSteps.find((s) => typeof s.name === 'string' && s.name.includes('Verify exact 5 installers'));
+    assert.match(verifyAll.run, /--out artifacts\/SHA256SUMS/);
+    assert.match(verifyAll.run, /--check artifacts\/SHA256SUMS/);
+    assert.match(verifyAll.run, /sha256sum -c \.\.\/SHA256SUMS/);
+  });
+});
