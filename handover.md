@@ -1,6 +1,6 @@
 # BitChord PC stability fork · Engineering handover
 
-The published source remains `49e1a6b`. The latest five-installer validation passed at `f5ca3b1` in [Actions run 52692863791](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791). The subsequent handoff refresh changes only Markdown. Read [agent.md](agent.md) and [todo.md](todo.md) before starting work.
+The published source remains `49e1a6b` (v1.12.0-stability.2). [Actions run 52696892061](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061) validated the source at `afe1170` using the build-only commit `78a1bbb`. This handoff refresh changes only Markdown. Read [agent.md](agent.md) and [todo.md](todo.md) before starting work.
 
 ## 1. Product and scope
 
@@ -15,7 +15,7 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) | Personal fork, `origin/stability`. [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) is upstream. Original base was upstream v1.12 at `8d66c75`. |
 | [First prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Tag `v1.12.0-stability.1` at `2833aa9`. Packaged `81a0cd7` with the initial fixes from `281097c`. The release tag differed from the packaged source only in workflow code. |
 | [Second prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) | Tag `v1.12.0-stability.2` and all five package checkouts point to `49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44`. Embedded version `1.12.0-stability.2-ci.49e1a6b`. |
-| Current integration | `stability` includes the exact tested revision `f5ca3b1eac3cefb16d88b05556535d3c56204413`. Compare trees when reviewing earlier local branches because the GitHub connector recreated commit metadata. |
+| Current integration | Stability commit `afe11708fc651c85465b302c5a36401f4c13cc98` and validation commit `78a1bbb0db906fc0b7edb9e7eba6401c69d86fe7` share tree `eb229fbc5c7a4a8d6ede29951a85e6eebe15a3ed`. The validation commit selects Mac cross-packaging. No merge back is needed. |
 
 ### Changes after stability.2
 
@@ -35,6 +35,10 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | `7759cd9` | Handle symlinked verifier invocation and more framework helper layouts |
 | `74c417c` | Set and test the Debian package ID and architecture |
 | `51e53b9`, `f5ca3b1` | Start cross-packaging with the same application tree, then correct Mach-O byte order and tests |
+| `8449044` (local `201cfbd`) | Stage audio, lyrics and animated artwork before exposing them |
+| `f6a098a` (local `e3094b9`) | Align the Linux desktop identity and stage model imports |
+| `3608798` (local `b1a104f`) | Merge both changes while retaining both parents |
+| `afe1170` (local `6a50508`) | Use short temporary model names and retry collisions |
 
 The original six local commits are preserved on `stability-local-c47ceec`. GitHub recreated their metadata and each corresponding Git tree matched. Use fork IDs for future work. Avoid replaying the older local copies.
 
@@ -206,6 +210,25 @@ Outputs include `desktop/out`, `desktop/renderer` and `desktop/release`. For an 
 
 ### Latest validation on the integrated source
 
+[Actions run 52696892061](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061) completed all four jobs for `1.12.0-ci.78a1bbb`. Both local and CI runs passed typechecking and **758 tests**. The workspace total was 684 across 104 files (531 app, 149 desktop and 4 shared). The four release and installer test files passed 74 tests across 11 suites. The local workspace build and fork desktop build passed. The local Linux DEB and AppImage used version 1.12.0 and separate checksums.
+
+| CI artifact | Evidence |
+|---|---|
+| [Windows x64 EXE](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18216824965) | Built and verified on Windows. Installation and WASAPI hardware behavior remain open. |
+| [Linux DEB and AppImage](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18216959998) | Both passed verification. The DEB identity check confirmed `bitchord-stability` and `amd64`. |
+| [Apple silicon and Intel DMGs](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18217618950) | Linux cross-build, ad-hoc signed. Each bundle passed checks on 13 binaries. The verifier checked 55,507 arm64 pages and 56,967 x64 pages and skipped 14 symlinks per bundle. |
+| [SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18217917952) | Exact five-file set with matching version, generated and checked manifest, five individual OK results from sha256sum. |
+
+Artifacts have seven-day retention. If expired, use the run for historical evidence. Do not substitute older release files. This build did not create a release.
+
+**Download recovery.** A scan could list a one-byte song before a simulated full-disk error. `desktop/src/downloads.ts` now stages writes under short random .part names. A hard link publishes a completed song without overwriting a concurrent save. Unsupported volumes use exclusive copying and scans wait for that copy. Lyrics and animated art replace the old file by rename after writing. Tests in `downloads.test.ts` cover full disk, access denial, duplicate names and preservation of old data. A forced exit can leave ignored staging files. The fallback copy can still be interrupted by a process kill.
+
+**Model imports.** `desktop/src/migration.ts` copies into an exclusive sibling .part and hard-links the result into place. A long original name previously exhausted the filename limit. A collision on a temporary name could also be mistaken for a completed import. Short independent names now get up to three attempts, preserving other writers’ files. Repeated staging collisions report failure. See `migration.atomicCopy.test.ts` and `migration.test.ts`. A volume without hard links can reject model imports.
+
+**Linux identity.** `desktop/electron-builder.stability.yml` sets `extraMetadata.desktopName` to `bitchord-stability.desktop` and enables `linux.syncDesktopName`. Inspection of both local packages confirmed `StartupWMClass=bitchord-stability` and the packaged app metadata. Real taskbar grouping on Wayland and X11 still needs observation.
+
+### Earlier macOS verifier validation
+
 [Actions run 52692863791](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791) passed all four jobs for `1.12.0-ci.f5ca3b1`. Linux typechecking passed. The 743 tests comprise 531 app, 135 desktop, 4 shared and 73 release and installer tests. The 73 tests passed again locally after integration. Antigravity separately reported 37 offline mock GitHub scenarios covering policies, triggers and draft recovery. These simulations are outside the 743 count.
 
 | Output | Evidence |
@@ -312,6 +335,6 @@ Use the manifest from the same release as the selected installer. In a clean Lin
 
 ## 8. Resumption record
 
-Start from origin/stability in a fresh worktree. Check native Windows taskbar identity against the NSIS shortcut, Linux desktop grouping and Mac installation. Record actual platform results separately. Review [release procedures](docs/ci-release-hardening.md) before any authorized publication. The environment, token access and approval behavior remain unverified.
+Start from origin/stability in a fresh worktree. Exercise delayed or missing window readiness, renderer loss, failed tray popup loading and normal shutdown. See [the prioritized work queue](todo.md#2-exercise-remaining-reliability-risks). Continue native installation checks where suitable hosts exist. The release environment, token access and live approval behavior remain unverified.
 
 The handover is repository-based. Neither a running agent session nor credentials were transferred. Both tools worked in separate checkouts. Fetch the current branch and compare source trees before integrating any outstanding local work. The earlier patches and source archives predate the public commit IDs.
