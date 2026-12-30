@@ -1,0 +1,120 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { MigrationPaths } from './migration';
+
+const mocks = vi.hoisted(() => ({
+  copyFileSync: vi.fn(),
+  linkSync: vi.fn(),
+  rmSync: vi.fn(),
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    copyFileSync: (...args: Parameters<typeof actual.copyFileSync>) => mocks.copyFileSync(...args),
+    linkSync: (...args: Parameters<typeof actual.linkSync>) => mocks.linkSync(...args),
+    rmSync: (...args: Parameters<typeof actual.rmSync>) => mocks.rmSync(...args),
+  };
+});
+
+import { runMigration } from './migration';
+
+let root = '';
+let paths: MigrationPaths;
+let realFs: typeof import('node:fs');
+
+beforeEach(async () => {
+  realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
+  root = mkdtempSync(join(tmpdir(), 'bitchord-migration-atomic-'));
+  paths = {
+    sourceAppRoot: join(root, 'up-music', 'BitChord'),
+    sourceUserData: join(root, 'up-data', 'BitChord'),
+    targetAppRoot: join(root, 'fork-music', 'BitChord-Stability'),
+    targetUserData: join(root, 'fork-data', 'BitChord Stability'),
+  };
+  mkdirSync(join(paths.sourceUserData, 'models'), { recursive: true });
+  writeFileSync(join(paths.sourceUserData, 'models', 'voice.onnx'), 'complete-bytes');
+
+  mocks.copyFileSync.mockReset().mockImplementation(realFs.copyFileSync);
+  mocks.linkSync.mockReset().mockImplementation(realFs.linkSync);
+  mocks.rmSync.mockReset().mockImplementation(realFs.rmSync);
+});
+
+afterEach(() => {
+  if (root) realFs.rmSync(root, { recursive: true, force: true });
+});
+
+describe('atomic model copy staging', () => {
+  it('stages through a .part file, commits via linkSync, and cleans up the .part file', () => {
+    const result = runMigration(paths, ['models']);
+    const dstDir = join(paths.targetUserData, 'models');
+    const dst = join(dstDir, 'voice.onnx');
+
+    expect(result.items[0]).toMatchObject({ status: 'copied', copiedFiles: 1, skippedFiles: 0, failedFiles: 0 });
+    expect(mocks.copyFileSync).toHaveBeenCalledTimes(1);
+    const stagedPath = String(mocks.copyFileSync.mock.calls[0]?.[1]);
+    expect(stagedPath.endsWith('.part')).toBe(true);
+    expect(stagedPath.startsWith(`${dst}.`)).toBe(true);
+    expect(mocks.linkSync).toHaveBeenCalledWith(stagedPath, dst);
+    expect(mocks.rmSync).toHaveBeenCalledWith(stagedPath, { force: true });
+    expect(readFileSync(dst, 'utf8')).toBe('complete-bytes');
+    expect(readdirSync(dstDir).filter((n) => n.endsWith('.part'))).toEqual([]);
+  });
+
+  it('cleans up the .part file and never writes dstFile when linkSync fails with EEXIST', () => {
+    const dstDir = join(paths.targetUserData, 'models');
+    const dst = join(dstDir, 'voice.onnx');
+    mocks.linkSync.mockImplementationOnce((_tmp: string, target: string) => {
+      writeFileSync(target, 'concurrent-winner');
+      const err = new Error('EEXIST') as NodeJS.ErrnoException;
+      err.code = 'EEXIST';
+      throw err;
+    });
+
+    const result = runMigration(paths, ['models']);
+    expect(result.items[0]).toMatchObject({ status: 'skipped-existing', copiedFiles: 0, skippedFiles: 1, failedFiles: 0 });
+    expect(readFileSync(dst, 'utf8')).toBe('concurrent-winner');
+    expect(readdirSync(dstDir).filter((n) => n.endsWith('.part'))).toEqual([]);
+  });
+
+  it('fails closed without overwriting dstFile when linkSync fails with EPERM', () => {
+    const dstDir = join(paths.targetUserData, 'models');
+    const dst = join(dstDir, 'voice.onnx');
+    mocks.linkSync.mockImplementationOnce(() => {
+      const err = new Error('EPERM') as NodeJS.ErrnoException;
+      err.code = 'EPERM';
+      throw err;
+    });
+
+    const result = runMigration(paths, ['models']);
+    expect(result.items[0]).toMatchObject({ status: 'failed', copiedFiles: 0, skippedFiles: 0, failedFiles: 1 });
+    expect(existsSync(dst)).toBe(false);
+    expect(readdirSync(dstDir).filter((n) => n.endsWith('.part'))).toEqual([]);
+  });
+
+  it('does not delete a pre-existing colliding .part file if COPYFILE_EXCL fails on tmpFile', () => {
+    mocks.copyFileSync.mockImplementationOnce(() => {
+      const err = new Error('EEXIST') as NodeJS.ErrnoException;
+      err.code = 'EEXIST';
+      throw err;
+    });
+
+    const result = runMigration(paths, ['models']);
+    expect(result.items[0]).toMatchObject({ status: 'skipped-existing', copiedFiles: 0, skippedFiles: 1, failedFiles: 0 });
+    expect(mocks.rmSync).not.toHaveBeenCalled();
+  });
+
+  it('does not mask a successful commit if removing the .part file throws', () => {
+    mocks.rmSync.mockImplementationOnce(() => {
+      throw new Error('EBUSY');
+    });
+
+    const result = runMigration(paths, ['models']);
+    const dst = join(paths.targetUserData, 'models', 'voice.onnx');
+    expect(result.items[0]).toMatchObject({ status: 'copied', copiedFiles: 1, skippedFiles: 0, failedFiles: 0 });
+    expect(readFileSync(dst, 'utf8')).toBe('complete-bytes');
+  });
+});

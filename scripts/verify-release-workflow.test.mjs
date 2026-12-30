@@ -357,4 +357,13 @@ describe('Stability Linux packaging', () => {
     assert.equal(config.deb.packageName, config.linux.executableName);
     assert.equal(config.productName, 'BitChord Stability');
   });
+
+  it('sets fork desktopName and syncDesktopName without modifying desktop/package.json', () => {
+    const config = loadYaml(resolve(REPO_ROOT, 'desktop/electron-builder.stability.yml'));
+    const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, 'desktop/package.json'), 'utf8'));
+    assert.equal(config.extraMetadata?.desktopName, 'bitchord-stability.desktop');
+    assert.equal(config.linux?.syncDesktopName, true);
+    assert.equal(pkg.name, '@bitchord/desktop');
+    assert.equal(pkg.desktopName, undefined);
+  });
 });
