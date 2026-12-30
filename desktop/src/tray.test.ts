@@ -693,6 +693,22 @@ describe('tray lifecycle, failure handling, and intentional hiding', () => {
     expect(mainWin.isVisible()).toBe(true);
   });
 
+  it.each(['quit', 'disable'])('ignores delayed tray clicks after %s', async (action) => {
+    const mainWin = createFakeWindow({ visible: false });
+    const h = await loadTrayHarness({ platform: 'linux' });
+    cleanups.push(h.restorePlatform);
+    const update = await h.trayModule.setUpTray(() => mainWin as unknown as Electron.BrowserWindow, vi.fn());
+    const icon = h.trays[0]!;
+    if (action === 'quit') h.appEmitter.emit('before-quit');
+    else await update({ closeToTray: false });
+
+    icon.emit('click');
+    icon.emit('right-click');
+    expect(h.popups).toHaveLength(1);
+    expect(h.popups[0]!.show).not.toHaveBeenCalled();
+    expect(mainWin.focus).not.toHaveBeenCalled();
+  });
+
   it('sets quitting on before-quit, lets window close, and clears pending RPC timers', async () => {
     vi.useFakeTimers();
     const mainWin = createFakeWindow({ visible: true });

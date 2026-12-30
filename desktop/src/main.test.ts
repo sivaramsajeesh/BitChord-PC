@@ -486,6 +486,17 @@ describe('main startup and renderer lifecycle', () => {
     expect(first.show).not.toHaveBeenCalled();
   });
 
+  it('stops startup if shutdown begins while desktop settings are loading', async () => {
+    trayMock.setUpTray.mockImplementationOnce(async () => {
+      appEvents.emit('before-quit');
+      return vi.fn(async () => trayMock.settingsNow());
+    });
+    await bootMain();
+    expect(trayMock.setUpTray).toHaveBeenCalledOnce();
+    expect(createdWindows).toHaveLength(0);
+    expect(dialogMock.showErrorBox).not.toHaveBeenCalled();
+  });
+
   it('suppresses fallback reveal and recovery dialogs during shutdown', async () => {
     let rejectLoad!: (err: unknown) => void;
     const origOnce = FakeBrowserWindow.prototype.once;

@@ -338,6 +338,7 @@ function serveBridge(): void {
 // ---- The window ------------------------------------------------------------------
 
 function createMainWindow(): void {
+  if (shuttingDown || isQuitting()) return;
   clearActiveWindowLifecycle();
   mainWindow = new BrowserWindow({
     width: 1280,
@@ -368,6 +369,7 @@ function createMainWindow(): void {
   });
 
   const win = mainWindow;
+  const contents = win.webContents;
   let revealed = false;
 
   const revealWindow = () => {
@@ -415,7 +417,7 @@ function createMainWindow(): void {
   // the state the button itself enters and exits.
   const broadcastWindowState = () => {
     if (win !== mainWindow || win.isDestroyed()) return;
-    win.webContents.send('bitchord-desktop:window-state', {
+    contents.send('bitchord-desktop:window-state', {
       maximized: win.isMaximized(),
       fullscreen: win.isFullScreen(),
     });
@@ -452,17 +454,18 @@ function createMainWindow(): void {
     win.removeListener('unmaximize', broadcastWindowState);
     win.removeListener('close', onClose);
     win.removeListener('closed', onClosed);
-    win.webContents.removeListener('did-finish-load', onDidFinishLoad);
-    win.webContents.removeListener('did-fail-load', onDidFailLoad);
-    win.webContents.removeListener('render-process-gone', onRenderProcessGone);
-    win.webContents.removeListener('will-navigate', onWillNavigate);
+    win.removeListener('session-end', onSessionEnd);
+    contents.removeListener('did-finish-load', onDidFinishLoad);
+    contents.removeListener('did-fail-load', onDidFailLoad);
+    contents.removeListener('render-process-gone', onRenderProcessGone);
+    contents.removeListener('will-navigate', onWillNavigate);
   };
 
   win.once('ready-to-show', onReadyToShow);
   win.once('show', onShow);
-  win.webContents.once('did-finish-load', onDidFinishLoad);
-  win.webContents.on('did-fail-load', onDidFailLoad);
-  win.webContents.on('render-process-gone', onRenderProcessGone);
+  contents.once('did-finish-load', onDidFinishLoad);
+  contents.on('did-fail-load', onDidFailLoad);
+  contents.on('render-process-gone', onRenderProcessGone);
   thumbar?.attach(win);
   attachTrayWindow(win);
 
@@ -472,14 +475,14 @@ function createMainWindow(): void {
   win.on('unmaximize', broadcastWindowState);
 
   // Sign-ins open in the app's own browser; every other link in the system's.
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  contents.setWindowOpenHandler(({ url }) => {
     if (win === mainWindow && !win.isDestroyed()) {
       if (opensInApp(url)) openBrowserWindow(url, win);
       else openExternally(url);
     }
     return { action: 'deny' };
   });
-  win.webContents.on('will-navigate', onWillNavigate);
+  contents.on('will-navigate', onWillNavigate);
 
   // With the tray on, closing hides the window and the music keeps playing (tray.ts).
   win.on('close', onClose);
@@ -554,6 +557,7 @@ function serveDownloadedCovers(): void {
 
 if (hasSingleInstanceLock) {
 app.whenReady().then(async () => {
+  if (shuttingDown || isQuitting()) return;
   try {
     ensureAppFolders();
   } catch (error) {
@@ -568,6 +572,7 @@ app.whenReady().then(async () => {
   installHeaderRules();
   serveBridge();
   await serveDesktopSettings();
+  if (shuttingDown || isQuitting()) return;
   // BitChord Connect: phones running BitChord on this network (connect/manager.ts).
   serveConnect(() => mainWindow, fromPage);
   // Software updates from TeamBitChord/BitChord-PC's releases (updates.ts).

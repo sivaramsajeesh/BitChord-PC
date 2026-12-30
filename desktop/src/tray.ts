@@ -368,7 +368,7 @@ function installTrayPopupIpc(): void {
   trayIpcInstalled = true;
 
   const isPopup = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) =>
-    Boolean(trayPopup && !trayPopup.isDestroyed() && event.sender === trayPopup.webContents);
+    Boolean(!quitting && trayPopup && !trayPopup.isDestroyed() && event.sender === trayPopup.webContents);
 
   ipcMain.handle('bitchord-tray:get-state', (event) => (isPopup(event) ? popupPayload() : null));
 
@@ -526,6 +526,7 @@ function buildTray(getWindow: () => BrowserWindow | null, create: () => void): T
   // Left click restores BitChord on Windows/Linux (or toggles the glass menu on macOS);
   // right click always opens the custom BitChord glass tray menu.
   icon.on('click', () => {
+    if (quitting || tray !== icon) return;
     if (process.platform === 'darwin') {
       toggleTrayPopup();
       return;
@@ -533,7 +534,9 @@ function buildTray(getWindow: () => BrowserWindow | null, create: () => void): T
     if (trayPopup && !trayPopup.isDestroyed() && trayPopup.isVisible()) trayPopup.hide();
     showWindow(getWindow(), create);
   });
-  icon.on('right-click', toggleTrayPopup);
+  icon.on('right-click', () => {
+    if (!quitting && tray === icon) toggleTrayPopup();
+  });
   return icon;
 }
 
@@ -561,6 +564,7 @@ function disableTray(error: unknown): void {
 }
 
 function syncTray(getWindow: () => BrowserWindow | null, create: () => void): void {
+  if (quitting) return;
   trayWindowGetter = getWindow;
   trayWindowCreator = create;
   if (current.closeToTray && !tray) {
