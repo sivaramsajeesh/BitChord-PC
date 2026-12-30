@@ -434,4 +434,14 @@ describe('verify-stability-artifacts', () => {
     assert.notEqual(badMissing.status, 0);
     assert.match(badMissing.stderr, /expected version/i);
   });
+
+  it('runs main() when invoked through a symlinked directory', () => {
+    const linkDir = join(tempRoot, 'scripts-link');
+    symlinkSync(resolve(SCRIPT_PATH, '..'), linkDir);
+    const res = spawnSync(process.execPath, [join(linkDir, 'verify-stability-artifacts.mjs')], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /Missing required --dir/);
+  });
 });

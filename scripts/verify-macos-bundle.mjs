@@ -271,9 +271,10 @@ function classifyCandidate(relPath) {
   const normalized = relPath.replace(/\\/g, '/');
   if (/\.node$/i.test(normalized)) return 'node';
   if (/\.dylib$/i.test(normalized)) return 'dylib';
-  if (/\.framework\/Versions\/[^/]+\/([^/]+)$/.test(normalized)) {
+  if (/\.framework\/Versions\/[^/]+\/Helpers\/[^/]+$/.test(normalized)) return 'helper';
+  if (/\.framework\/(?:Versions\/[^/]+\/)?([^/]+)$/.test(normalized)) {
     const parts = normalized.split('/');
-    const fwPart = parts.find((p) => p.endsWith('.framework'));
+    const fwPart = [...parts].reverse().find((p) => p.endsWith('.framework'));
     if (fwPart && parts[parts.length - 1] === fwPart.slice(0, -'.framework'.length)) {
       return 'framework';
     }

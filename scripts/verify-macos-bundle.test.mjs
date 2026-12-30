@@ -206,6 +206,48 @@ describe('verify-macos-bundle', () => {
     assert.equal(x64Res.pagesVerified, 2);
   });
 
+  it('rejects a fat binary missing the requested arch slice or with a tampered slice', () => {
+    const x64Only = buildFatBinary([
+      { cputype: CPU_X86_64, data: buildMachOSlice({ cputype: CPU_X86_64, codeBytes: 5000, ident: 'x64' }) },
+    ]);
+    const x64OnlyPath = join(tempRoot, 'x64-only-fat');
+    writeFileSync(x64OnlyPath, x64Only);
+    assert.throws(() => verifyMachOFile(x64OnlyPath, 'arm64'), /missing required arm64 slice/i);
+
+    const armSlice = buildMachOSlice({ cputype: CPU_ARM64, codeBytes: 5000, ident: 'arm' });
+    armSlice[120] ^= 0xff;
+    const tamperedFat = buildFatBinary([
+      { cputype: CPU_ARM64, data: armSlice },
+      { cputype: CPU_X86_64, data: buildMachOSlice({ cputype: CPU_X86_64, codeBytes: 5000, ident: 'x64' }) },
+    ]);
+    const tamperedPath = join(tempRoot, 'tampered-fat');
+    writeFileSync(tamperedPath, tamperedFat);
+    assert.throws(() => verifyMachOFile(tamperedPath, 'arm64'), /page hash|mismatch/i);
+  });
+
+  it('rejects unsigned binaries in unversioned frameworks and framework Helpers/', () => {
+    const helperDir = join(
+      tempRoot,
+      'fw-helper.app',
+      'Contents',
+      'Frameworks',
+      'Sample.framework',
+      'Versions',
+      'A',
+      'Helpers',
+    );
+    const appPath = buildTestAppBundle(tempRoot, { appName: 'fw-helper.app', cputype: CPU_ARM64 });
+    mkdirSync(helperDir, { recursive: true });
+    writeFileSync(join(helperDir, 'crashpad_handler'), buildMachOSlice({ cputype: CPU_ARM64, signed: false }));
+    assert.throws(() => verifyAppBundle({ appPath, arch: 'arm64' }), /crashpad_handler/);
+
+    const unversionedDir = join(tempRoot, 'fw-flat.app', 'Contents', 'Frameworks', 'Flat.framework');
+    const flatApp = buildTestAppBundle(tempRoot, { appName: 'fw-flat.app', cputype: CPU_ARM64 });
+    mkdirSync(unversionedDir, { recursive: true });
+    writeFileSync(join(unversionedDir, 'Flat'), buildMachOSlice({ cputype: CPU_ARM64, signed: false }));
+    assert.throws(() => verifyAppBundle({ appPath: flatApp, arch: 'arm64' }), /Flat\.framework\/Flat/);
+  });
+
   it('fails page hash verification when a code byte is tampered', () => {
     const slice = buildMachOSlice({ cputype: CPU_ARM64, codeBytes: 9000 });
     slice[4200] ^= 0xff; // flip a byte in page 1
