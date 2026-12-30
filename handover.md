@@ -1,6 +1,6 @@
 # BitChord PC stability fork · Engineering handover
 
-The last published source is `49e1a6b`. The last five-installer validation ran at `b6373e2`. The release hardening described below was integrated after `a8998bc` and tested locally. Read [agent.md](agent.md) and [todo.md](todo.md) before continuing.
+The published source remains `49e1a6b`. The latest five-installer validation passed at `f5ca3b1` in [Actions run 52692863791](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791). The subsequent handoff refresh changes only Markdown. Read [agent.md](agent.md) and [todo.md](todo.md) before starting work.
 
 ## 1. Product and scope
 
@@ -15,7 +15,7 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) | Personal fork, `origin/stability`. [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) is upstream. Original base was upstream v1.12 at `8d66c75`. |
 | [First prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Tag `v1.12.0-stability.1` at `2833aa9`. Packaged `81a0cd7` with the initial fixes from `281097c`. The release tag differed from the packaged source only in workflow code. |
 | [Second prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) | Tag `v1.12.0-stability.2` and all five package checkouts point to `49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44`. Embedded version `1.12.0-stability.2-ci.49e1a6b`. |
-| Current integration | Start from origin/stability. The local release-hardening branch at `4a8890d` includes `a8998bc`. Its changes are integrated. GitHub connector commits may have different IDs. Compare trees before replaying any work. |
+| Current integration | `stability` includes the exact tested revision `f5ca3b1eac3cefb16d88b05556535d3c56204413`. Compare trees when reviewing earlier local branches because the GitHub connector recreated commit metadata. |
 
 ### Changes after stability.2
 
@@ -30,6 +30,11 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | `b05f682` | Accept only matching platform icon cache directories during builder staging |
 | `c10d895` | Opt-in Linux cross-packaging for both Mac architectures |
 | `b6373e2` | Disable implicit pnpm caching in the Node-only checksum job |
+| `caf838f`, `cbe624a` | Integrated release guards, then refreshed the handoff |
+| `bbd799f` | Run all four script suites and verify nested Mac binaries in build-only CI |
+| `7759cd9` | Handle symlinked verifier invocation and more framework helper layouts |
+| `74c417c` | Set and test the Debian package ID and architecture |
+| `51e53b9`, `f5ca3b1` | Start cross-packaging with the same application tree, then correct Mach-O byte order and tests |
 
 The original six local commits are preserved on `stability-local-c47ceec`. GitHub recreated their metadata and each corresponding Git tree matched. Use fork IDs for future work. Avoid replaying the older local copies.
 
@@ -199,16 +204,33 @@ Outputs include `desktop/out`, `desktop/renderer` and `desktop/release`. For an 
 | **Total** | **641 passed in 102 files, 0 failed, 0 skipped**. The extension is typechecked. It has no separate Vitest suite in this count. |
 | Build | Fork renderer, Electron main and preload built locally. Unpacked Linux packaging and archive verification passed. The Windows CI job checked the native module. See section 7 for the five release packages. |
 
-### Release hardening after the validation build
+### Latest validation on the integrated source
 
-The integrated source tree before this documentation refresh matches local `4a8890d` (tree `a84f0cf067318a25e8edf945d91d49b4094bf3c3`). It changes the release workflow, scripts and engineering notes. The application and build-only workflow are unchanged.
+[Actions run 52692863791](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791) passed all four jobs for `1.12.0-ci.f5ca3b1`. Linux typechecking passed. The 743 tests comprise 531 app, 135 desktop, 4 shared and 73 release and installer tests. The 73 tests passed again locally after integration. Antigravity separately reported 37 offline mock GitHub scenarios covering policies, triggers and draft recovery. These simulations are outside the 743 count.
+
+| Output | Evidence |
+|---|---|
+| [Windows x64 EXE](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791/artifacts/18216863031) | Windows runner built and verified the installer |
+| [Linux DEB and AppImage](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791/artifacts/18216354934) | Both verified. dpkg-deb confirmed `bitchord-stability` and `amd64` |
+| [Apple silicon and Intel DMGs](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791/artifacts/18217385788) | Linux cross-build with ad-hoc signatures. 13 binaries per architecture, 55,507 arm64 and 56,967 x64 pages verified. 14 symlinks skipped per bundle |
+| [SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791/artifacts/18216267726) | Exact five-file set checked, manifest regenerated and verified, five individual OK results from sha256sum |
+
+Artifacts expire after seven days. Keep these CI files separate from public releases. No native installation or Apple notarization was established.
+
+The [first attempt](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692538916) rejected actual Electron binaries because the verifier and fixtures shared a byte-order mistake. Bytes `cf fa ed fe` decode to `0xfeedfacf` with readUInt32LE. The tests now use literal on-disk bytes and reject the reversed header. No application code changed in this fix.
+
+For Debian packaging, the scoped npm name caused Electron Builder to fall back to the display name with spaces. The fork override now sets `deb.packageName` explicitly. Local Fedora packaging used isolated Debian compatibility libraries and dpkg-deb without a host installation. Local 1.12.0 packages and their hashes are separate from the versioned CI artifacts.
+
+### Earlier release hardening
+
+The earlier merge `caf838f` matched local `4a8890d` (tree `a84f0cf067318a25e8edf945d91d49b4094bf3c3`). It changed the release workflow, scripts and engineering notes.
 
 - `.github/workflows/stability.yml` separates preflight, package, verification and environment-gated publication. Only an exact version-matched non-merge release subject on the workflow path or explicit confirmed dispatch can request a release. Ordinary documentation and integration commits must skip packaging and publication.
 - `scripts/check-release-environment.sh` and `scripts/release-guards.mjs` verify reviewer identities and one exact stability deployment branch before packaging and again before writes. The original flat policy fixtures missed GitHub’s paginated object format. Corrected fixtures test missing and malformed data, extra branches and denied API calls. Both parent-count checks fetch two levels of history.
 - Draft recovery rejects unrelated assets and preserves matching files. Replacing known mismatches requires explicit authorization. Publication checks uploaded state and digests for five installers plus the manifest. Never rerun historical publishing jobs.
 - `scripts/verify-macos-bundle.mjs` checks architecture, main and nested binaries, signed pages and app.asar. Regression coverage includes truncated helpers. Synthetic checks cannot confirm Gatekeeper, notarization or native launch.
 
-**Local evidence.** All 670 workspace tests passed (531 app, 135 desktop, 4 shared), as did typechecking and the fork desktop build. All 63 release tests passed on the candidate and again after the merge. That gives 733 distinct passing tests. Both workflows parsed, 16 release and 12 validation shell blocks passed bash syntax checks, and the shared guard passed offline mock CLI tests. Antigravity’s earlier 17 simulated flows preceded the final guard changes. Repeat the full simulations on the integrated revision before relying on them. Actionlint was unavailable.
+**Historical baseline.** The earlier integration passed 670 workspace and 63 release tests. [Run 52542420189](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52542420189) confirmed that an ordinary push skipped packaging, verification and publication. Actual approval and publication remain untested. Run the release suites from the repository root in Bash.
 
 ```bash
 node --test scripts/{release-guards,verify-release-workflow,verify-stability-artifacts,verify-macos-bundle}.test.mjs
@@ -290,6 +312,6 @@ Use the manifest from the same release as the selected installer. In a clean Lin
 
 ## 8. Resumption record
 
-Inspect `git status -sb`, `git worktree list` and `git log --oneline -12`. Start a fresh isolated branch from origin/stability for further work. Review [release procedures](docs/ci-release-hardening.md). The GitHub environment, token access, real approval behavior and end-to-end release job remain unverified. Keep both published prereleases intact.
+Start from origin/stability in a fresh worktree. Check native Windows taskbar identity against the NSIS shortcut, Linux desktop grouping and Mac installation. Record actual platform results separately. Review [release procedures](docs/ci-release-hardening.md) before any authorized publication. The environment, token access and approval behavior remain unverified.
 
 The handover is repository-based. Neither a running agent session nor credentials were transferred. Both tools worked in separate checkouts. Fetch the current branch and compare source trees before integrating any outstanding local work. The earlier patches and source archives predate the public commit IDs.

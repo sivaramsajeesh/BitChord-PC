@@ -4,7 +4,7 @@ The published baseline is [v1.12.0-stability.2](https://github.com/sivaramsajees
 
 ## 1. Validate migration and installation
 
-**Next step** — rehearse the integrated release guards offline with fake GitHub responses and build the current desktop fork locally. Follow section 3 before any future remote validation. Then exercise explicit settings import on native devices.
+**Next step** — validate the latest installers on disposable native systems. Start with Windows shortcut and taskbar identity, Linux desktop grouping and Mac launch. Exercise explicit migration, relaunch and uninstall without changing upstream profiles.
 
 ```bash
 pnpm --dir desktop exec vitest run src/appIdentity.test.ts src/appPaths.test.ts src/migration.test.ts
@@ -30,12 +30,14 @@ pnpm --dir app exec vitest run src/pages/SettingsPage.test.tsx src/pages/Downloa
 
 ## 3. Prepare a repeatable build
 
-- [x] [Actions run 52537133168](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52537133168) verified `1.12.0-ci.b6373e2` on GitHub Actions. All four jobs passed. Five SHA-256 checks passed. The three validation fixes are integrated on stability.
-- [x] Verified the Windows icon cache exception, strict combined manifest and dependency-free checksum setup. The macOS fallback ran on Linux. Local installer verifier tests passed 18/18.
-- [ ] Run a native Mac build when hosted capacity is available. Omit the cross-packaging marker. Verify nested helpers, architecture, signing and launch on each supported Mac.
-- [x] Integrated release hardening through local 4a8890d. All 63 release tests passed after merging. The candidate also passed 670 workspace tests, typechecking and the fork build. Both workflows passed YAML and shell syntax checks.
-- [ ] Rerun full fake-GitHub preflight and publish scenarios with the updated policy endpoint fixtures. Test revoked approval policy between stages, interrupted drafts, unrelated assets, missing or bad digests, duplicates and API failures. Require zero real writes. Run actionlint when available.
-- [ ] Review whether build-only validation should also run the new nested Mac verifier and all four script suites. The earlier five-installer run predates this hardening. Obtain authorization before remote execution.
+- [x] [Actions run 52692863791](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791) at `f5ca3b1` passed four jobs and 743 tests. All five CI installers passed SHA-256 checks. No new public release.
+- [x] Verified the Windows staging cache exception, Debian package ID and amd64 architecture, exact installer set and dependency-free checksum setup. Local DEB and AppImage checks also passed.
+- [ ] Run a native Mac build when separately authorized. Omit the cross-packaging marker. Check signing, Gatekeeper and launch on both architectures. Linux-based checks verified 13 binaries per architecture.
+- [x] Integrated release hardening and corrected the little-endian Mach-O header check. All 73 script tests passed locally after integration.
+- [x] Antigravity reported 37/37 offline GitHub simulations including policy revocation, interrupted drafts, unexpected assets and digest failures. Real approval enforcement remains unverified.
+- [x] Build-only CI now runs all four script suites and the nested Mac verifier. Regression tests cover literal Mach-O bytes and swapped headers.
+- [ ] Reproduce Windows AppUserModelID and Linux desktopName concerns before changing application code. Compare actual window grouping to the installed shortcuts. Record whether the issue affects the fork only.
+- [ ] Run actionlint when available and retain reproducible mock GitHub rehearsals for subsequent workflow changes.
 - [ ] Before any separately authorized publication, verify the stability-release environment, required reviewers, exact stability branch rule and token read access. Confirm the proposed v1.12.0-stability.3 tag is unused, draft state is known, notes are accurate and embedded versions match. Do not reuse older CI installers or historical publishing jobs.
 - [ ] Decide with the maintainer whether to provide a party endpoint, authenticated add-ons, Last.fm and platform signing or notarization. Never put credentials in source or handoff files.
 

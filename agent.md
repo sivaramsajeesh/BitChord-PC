@@ -4,15 +4,15 @@
 
 ## Brief for the next agent
 
-> Continue from the latest origin/stability. Read [handover.md](handover.md) and [todo.md](todo.md). Release hardening is integrated. The last published version remains v1.12.0-stability.2. The next task is a local build and offline pipeline rehearsal with disposable fixtures. Do not publish, tag, create drafts or change repository settings.
+> Start from current origin/stability. Read [handover.md](handover.md) and [todo.md](todo.md). The tested macOS verifier fix at `f5ca3b1` is integrated. Prioritize native installer and desktop identity checks in disposable profiles. Preserve both published prereleases. Publication, tags, drafts and repository setting changes require separate authorization.
 
 ## Current baseline
 
 - The five installers and [SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/releases/download/v1.12.0-stability.2/SHA256SUMS) are public. The tag targets `49e1a6b`. Installer filenames and embedded version retain `1.12.0-stability.2-ci.49e1a6b`. The [first prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) remains at `2833aa9`.
-- [Actions run 52537133168](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52537133168) passed at `b6373e2`. Linux typechecking and 670 tests passed. Windows EXE, Linux DEB and AppImage, and both Mac DMGs passed the combined SHA-256 check. The 18 separate verifier tests passed locally. CI artifacts expire after seven days. Mac images were cross-packaged on Linux and ad-hoc signed. Native installation, notarization, phone sync and hardware audio remain unverified.
+- [Actions run 52692863791](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52692863791) built `1.12.0-ci.f5ca3b1`. Typechecking and 743 tests passed (670 workspace and 73 release checks). Five installers passed SHA-256 verification. Both Mac DMGs were cross-packaged on Linux and ad-hoc signed. Each architecture passed verification of 13 binaries. CI artifacts have seven-day retention. Native launch, notarization, phone sync and hardware audio remain unverified.
 - The fork uses `BitChord Stability` for its profile and `Music/BitChord-Stability` for media. In Settings → Import from Upstream BitChord → Review settings, select individual differences. Nothing starts checked. Raw settings copying through desktop IPC is blocked. Desktop preferences and models still use a separate copy-only path.
 - **Build with the fork environment** in [handover.md](handover.md#5-reproduce-locally). A plain build defaults to upstream identity and upstream updates. Use `electron-builder.stability.yml` for packaging. Automatic updates are disabled in the published fork.
-- The integrated [release safeguards](docs/ci-release-hardening.md) prepare 1.12.0-stability.3. Only the older validation revision b6373e2 has five verified CI installers. For future authorized build-only runs use stability-build.yml. Never use the publication workflow for smoke tests.
+- The latest public version remains `v1.12.0-stability.2`. The [release safeguards](docs/ci-release-hardening.md) prepare a possible 1.12.0-stability.3. For authorized build-only runs use `stability-build.yml`. Keep publication disabled during validation.
 
 ## First five minutes
 
@@ -36,7 +36,7 @@ git diff --name-only 49e1a6b HEAD
 git ls-remote origin refs/heads/stability 'refs/tags/v1.12.0-stability.*'
 ```
 
-Use `git worktree list` and start from current origin/stability. The local ci/release-hardening tip 4a8890d has already been integrated. Its 63 release tests passed again after merging. The same source passed 670 workspace tests, typechecking and a local desktop build. See [CI follow-ups](todo.md#3-prepare-a-repeatable-build).
+Inspect `git worktree list` before assigning work. The QA branch changes through local `95fc54d` and the verifier fix are integrated. Avoid replaying them. Run `node --test scripts/{release-guards,verify-release-workflow,verify-stability-artifacts,verify-macos-bundle}.test.mjs` separately from `pnpm test` in Bash. See [CI follow-ups](todo.md#3-prepare-a-repeatable-build).
 
 ## Working preferences
 
