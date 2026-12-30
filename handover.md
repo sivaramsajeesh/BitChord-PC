@@ -1,6 +1,6 @@
 # BitChord PC stability fork · Engineering handover
 
-The published source remains `49e1a6b` (v1.12.0-stability.2). [Actions run 52696892061](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061) validated the source at `afe1170` using the build-only commit `78a1bbb`. This handoff refresh changes only Markdown. Read [agent.md](agent.md) and [todo.md](todo.md) before starting work.
+The published source remains `49e1a6b` (v1.12.0-stability.2). [Actions run 52800594911](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911) validated the source at `ff3ced2` using the build-only commit `489b676`. This handoff refresh changes only Markdown. Read [agent.md](agent.md) and [todo.md](todo.md) before starting work.
 
 ## 1. Product and scope
 
@@ -15,7 +15,7 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | [sivaramsajeesh/BitChord-PC](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) | Personal fork, `origin/stability`. [TeamBitChord/BitChord-PC](https://github.com/TeamBitChord/BitChord-PC) is upstream. Original base was upstream v1.12 at `8d66c75`. |
 | [First prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) | Tag `v1.12.0-stability.1` at `2833aa9`. Packaged `81a0cd7` with the initial fixes from `281097c`. The release tag differed from the packaged source only in workflow code. |
 | [Second prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) | Tag `v1.12.0-stability.2` and all five package checkouts point to `49e1a6bb30ae683832aaaa2b68fa7a61d70f3c44`. Embedded version `1.12.0-stability.2-ci.49e1a6b`. |
-| Current integration | Stability commit `afe11708fc651c85465b302c5a36401f4c13cc98` and validation commit `78a1bbb0db906fc0b7edb9e7eba6401c69d86fe7` share tree `eb229fbc5c7a4a8d6ede29951a85e6eebe15a3ed`. The validation commit selects Mac cross-packaging. No merge back is needed. |
+| Current integration | Stability commit `ff3ced2edecf2e51eef07e12f7bb2bd7327305c1` and validation commit `489b67654d951cb736ab863fb7123e0ed6cf3350` share tree `f910ca3c69c21bc7f5c809f0bc6509f37cfa0dc8`. The validation commit selects Mac cross-packaging. No merge back is needed. |
 
 ### Changes after stability.2
 
@@ -39,6 +39,13 @@ The fork has two public prereleases. Installation on real devices, long-running 
 | `f6a098a` (local `e3094b9`) | Align the Linux desktop identity and stage model imports |
 | `3608798` (local `b1a104f`) | Merge both changes while retaining both parents |
 | `afe1170` (local `6a50508`) | Use short temporary model names and retry collisions |
+| `5713942` | Record the earlier 758-test baseline and [previous build](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061) |
+| `d54e716` (local `4698d26`) | Recheck replaced downloads before offline playback |
+| `35dd78a` (local `ec65f43`) | Handle startup, renderer and tray failures |
+| `4a46cbd` (local `968603a`) | Merge the two lines of work with both parents intact |
+| `ff3ced2` (local `5d05dfb`) | Guard shutdown and late tray clicks |
+
+The four original commits remain on local branch `stability-local-5d05dfb`. The GitHub connector recreated their metadata. All four trees matched individually. The validation branch also includes its previous trigger as a parent. Its build tree matches the integrated source before this documentation update.
 
 The original six local commits are preserved on `stability-local-c47ceec`. GitHub recreated their metadata and each corresponding Git tree matched. Use fork IDs for future work. Avoid replaying the older local copies.
 
@@ -210,16 +217,27 @@ Outputs include `desktop/out`, `desktop/renderer` and `desktop/release`. For an 
 
 ### Latest validation on the integrated source
 
-[Actions run 52696892061](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061) completed all four jobs for `1.12.0-ci.78a1bbb`. Both local and CI runs passed typechecking and **758 tests**. The workspace total was 684 across 104 files (531 app, 149 desktop and 4 shared). The four release and installer test files passed 74 tests across 11 suites. The local workspace build and fork desktop build passed. The local Linux DEB and AppImage used version 1.12.0 and separate checksums.
+[Actions run 52800594911](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911) completed all four jobs for `1.12.0-ci.489b676`. Both local and CI runs passed typechecking and **791 tests**. The workspace total was 717 across 105 files (538 app, 175 desktop and 4 shared). The four release and installer test files passed 74 tests across 11 suites. The local stability desktop and renderer build passed. Earlier local Linux packages have separate checksums. Local happy-dom logged a YouTube preflight rejection. Live streaming remains unverified.
 
 | CI artifact | Evidence |
 |---|---|
-| [Windows x64 EXE](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18216824965) | Built and verified on Windows. Installation and WASAPI hardware behavior remain open. |
-| [Linux DEB and AppImage](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18216959998) | Both passed verification. The DEB identity check confirmed `bitchord-stability` and `amd64`. |
-| [Apple silicon and Intel DMGs](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18217618950) | Linux cross-build, ad-hoc signed. Each bundle passed checks on 13 binaries. The verifier checked 55,507 arm64 pages and 56,967 x64 pages and skipped 14 symlinks per bundle. |
-| [SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52696892061/artifacts/18217917952) | Exact five-file set with matching version, generated and checked manifest, five individual OK results from sha256sum. |
+| [Windows x64 EXE](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911/artifacts/18261661565) | Built and verified on Windows. Installation and WASAPI hardware behavior remain open. |
+| [Linux DEB and AppImage](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911/artifacts/18262480259) | Both passed verification. The DEB identity check confirmed `bitchord-stability` and `amd64`. |
+| [Apple silicon and Intel DMGs](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911/artifacts/18262475713) | Linux cross-build, ad-hoc signed. Each bundle passed checks on 13 binaries. The verifier checked 55,507 arm64 pages and 56,967 x64 pages and skipped 14 symlinks per bundle. |
+| [SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911/artifacts/18260804062) | Exact five-file set with matching version, generated and checked manifest, five individual OK results from sha256sum. |
 
-Artifacts have seven-day retention. If expired, use the run for historical evidence. Do not substitute older release files. This build did not create a release.
+GitHub lists expiration on January 6, 2027 between 17:18 and 17:21 UTC. This run created no release. After expiration, use a fresh authorized build and its own manifest.
+
+**Fedora x86-64 trial.** Download the Linux and SHA256SUMS archives above while signed in to GitHub. Extract both into one empty directory. From that directory, verify the AppImage against the matching entry before running it in a disposable graphical account. Use the AppImage on Fedora and reserve the DEB for Debian-based hosts. Avoid sharing the everyday Stability profile during QA.
+
+```bash
+image=BitChord-Stability-1.12.0-ci.489b676-linux-x86_64.AppImage
+awk -v file="$image" '$2 == file' SHA256SUMS | sha256sum --check - && chmod +x "$image" && "./$image"
+```
+
+**Startup and tray.** In `desktop/src/main.ts`, a successful load schedules a single 1,500 ms fallback if ready-to-show never arrives. Showing or replacing the window cancels it. A renderer exit before first display reports one error and quits. A failed instance lock stops initialization. In `desktop/src/tray.ts`, active popup failure disables close-to-tray and restores a hidden window. Stale popup callbacks are ignored and pending requests settle on shutdown. Integration reproduced three failures involving a delayed settings read and clicks after quit or disable. Guards now prevent those reopenings. The 31 tests in `main.test.ts` and `tray.test.ts` simulate Electron. A hung load, a crash after display and actual shell behavior remain open.
+
+**Offline playback.** In `app/src/playback/downloadedStore.ts`, a delayed file check could prune a replacement or return an old path with new metadata. The resolver checks the path and metadata identity after IPC and retries once. A second change returns no candidate without deleting the entry. A rejected IPC check preserves the candidate. `download.ts` uses the same resolver for verification. Seven new cases in `download.test.tsx` cover these races and removal. Real audio output still needs testing.
 
 **Download recovery.** A scan could list a one-byte song before a simulated full-disk error. `desktop/src/downloads.ts` now stages writes under short random .part names. A hard link publishes a completed song without overwriting a concurrent save. Unsupported volumes use exclusive copying and scans wait for that copy. Lyrics and animated art replace the old file by rename after writing. Tests in `downloads.test.ts` cover full disk, access denial, duplicate names and preservation of old data. A forced exit can leave ignored staging files. The fallback copy can still be interrupted by a process kill.
 
@@ -335,6 +353,6 @@ Use the manifest from the same release as the selected installer. In a clean Lin
 
 ## 8. Resumption record
 
-Start from origin/stability in a fresh worktree. Exercise delayed or missing window readiness, renderer loss, failed tray popup loading and normal shutdown. See [the prioritized work queue](todo.md#2-exercise-remaining-reliability-risks). Continue native installation checks where suitable hosts exist. The release environment, token access and live approval behavior remain unverified.
+Start from origin/stability in an isolated worktree. Verify the Fedora AppImage as described in section 6. Record visible first and second launches, tray close and restore, independent profile state, local playback, persistence and actual exit. Without a graphical host, continue [interrupted download recovery](todo.md#2-exercise-remaining-reliability-risks). The release environment, token access and live approval behavior remain unverified.
 
 The handover is repository-based. Neither a running agent session nor credentials were transferred. Both tools worked in separate checkouts. Fetch the current branch and compare source trees before integrating any outstanding local work. The earlier patches and source archives predate the public commit IDs.
