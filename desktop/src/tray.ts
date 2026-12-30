@@ -124,6 +124,7 @@ let trayWindowCreator: (() => void) | null = null;
 export const isQuitting = () => quitting;
 const letGo = () => {
   quitting = true;
+  clearPendingTrayRpc('BitChord is closing');
 };
 app.on('before-quit', letGo);
 // A hidden window that refused to close would hold up shutting down or logging off.
@@ -327,6 +328,14 @@ function positionPopup(popup: BrowserWindow): void {
 let nextRpcId = 1;
 const pendingRpc = new Map<number, { resolve: (value: unknown) => void; timer: ReturnType<typeof setTimeout> }>();
 
+function clearPendingTrayRpc(error: string): void {
+  for (const [id, entry] of pendingRpc) {
+    pendingRpc.delete(id);
+    clearTimeout(entry.timer);
+    entry.resolve({ ok: false, playlists: [], error });
+  }
+}
+
 export function resolveTrayRpc(raw: unknown): void {
   if (!raw || typeof raw !== 'object') return;
   const result = raw as { id?: unknown };
@@ -458,21 +467,25 @@ function ensureTrayPopup(): BrowserWindow {
   trayPopup = popup;
   popup.setAlwaysOnTop(true, 'pop-up-menu');
   popup.webContents.once('did-finish-load', () => {
+    if (trayPopup !== popup || popup.isDestroyed() || quitting) return;
     trayPopupReady = true;
     pushPopupState();
   });
   popup.on('blur', () => {
-    if (Date.now() - lastShownAt > 140) popup.hide();
+    if (trayPopup === popup && !popup.isDestroyed() && Date.now() - lastShownAt > 140) popup.hide();
   });
   popup.on('hide', () => {
-    if (trayPopupReady && !popup.isDestroyed()) popup.webContents.send('bitchord-tray:reset');
+    if (trayPopup === popup && trayPopupReady && !popup.isDestroyed()) {
+      popup.webContents.send('bitchord-tray:reset');
+    }
   });
   popup.on('close', (event) => {
-    if (quitting) return;
+    if (quitting || trayPopup !== popup || popup.isDestroyed()) return;
     event.preventDefault();
     popup.hide();
   });
   popup.on('closed', () => {
+    if (trayPopup !== popup) return;
     trayPopup = null;
     trayPopupReady = false;
   });
@@ -525,11 +538,11 @@ function buildTray(getWindow: () => BrowserWindow | null, create: () => void): T
 }
 
 function destroyTrayPopup(): void {
-  if (!trayPopup || trayPopup.isDestroyed()) return;
+  if (!trayPopup) return;
   const popup = trayPopup;
   trayPopup = null;
   trayPopupReady = false;
-  popup.destroy();
+  if (!popup.isDestroyed()) popup.destroy();
 }
 
 function disableTray(error: unknown): void {
@@ -538,8 +551,13 @@ function disableTray(error: unknown): void {
   tray?.destroy();
   tray = null;
   destroyTrayPopup();
+  clearPendingTrayRpc('Tray unavailable');
+  if (quitting) return;
   const win = trayWindowGetter?.();
-  if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    if (!win.isVisible()) win.show();
+  }
 }
 
 function syncTray(getWindow: () => BrowserWindow | null, create: () => void): void {
@@ -556,6 +574,7 @@ function syncTray(getWindow: () => BrowserWindow | null, create: () => void): vo
     tray.destroy();
     tray = null;
     destroyTrayPopup();
+    clearPendingTrayRpc('Tray disabled');
   }
 }
 
@@ -613,15 +632,28 @@ export function closeToTray(window: BrowserWindow, event: Electron.Event): void 
   if (quitting || !current.closeToTray || !tray) return;
   event.preventDefault();
   window.hide();
+  const activeTray = tray;
   void (async () => {
-    const seen = (await settingsStore().get('trayHintShown')).trayHintShown === true;
-    if (seen || process.platform !== 'win32' || !tray) return;
-    tray.displayBalloon({
-      iconType: 'info',
-      title: `${currentAppIdentity().productName} is still running`,
-      content: 'Music keeps playing. Click the tray icon to bring BitChord back, or right-click it to quit.',
-    });
-    await settingsStore().set({ trayHintShown: true });
+    try {
+      const seen = (await settingsStore().get('trayHintShown')).trayHintShown === true;
+      if (
+        seen ||
+        quitting ||
+        process.platform !== 'win32' ||
+        tray !== activeTray ||
+        (typeof activeTray.isDestroyed === 'function' && activeTray.isDestroyed())
+      ) {
+        return;
+      }
+      activeTray.displayBalloon({
+        iconType: 'info',
+        title: `${currentAppIdentity().productName} is still running`,
+        content: 'Music keeps playing. Click the tray icon to bring BitChord back, or right-click it to quit.',
+      });
+      await settingsStore().set({ trayHintShown: true });
+    } catch (error) {
+      console.warn('BitChord: tray hint unavailable', error);
+    }
   })();
 }
 

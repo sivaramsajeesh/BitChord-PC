@@ -112,10 +112,30 @@ if (IDENTITY.isFork) {
   app.setPath('userData', join(app.getPath('appData'), IDENTITY.userDataName));
 }
 
-if (!app.requestSingleInstanceLock()) app.quit();
+const hasSingleInstanceLock = app.requestSingleInstanceLock();
+if (!hasSingleInstanceLock) app.quit();
+
+const READY_TO_SHOW_FALLBACK_MS = 1500;
 
 let mainWindow: BrowserWindow | null = null;
 let thumbar: ThumbarController | null = null;
+let revealFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+let activeWindowCleanup: (() => void) | null = null;
+let startupFailureReported = false;
+let shuttingDown = false;
+
+function clearRevealFallback(): void {
+  if (revealFallbackTimer !== null) {
+    clearTimeout(revealFallbackTimer);
+    revealFallbackTimer = null;
+  }
+}
+
+function clearActiveWindowLifecycle(): void {
+  clearRevealFallback();
+  activeWindowCleanup?.();
+  activeWindowCleanup = null;
+}
 
 // ---- The site, from the app's own files ------------------------------------------
 
@@ -318,6 +338,7 @@ function serveBridge(): void {
 // ---- The window ------------------------------------------------------------------
 
 function createMainWindow(): void {
+  clearActiveWindowLifecycle();
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
@@ -347,11 +368,45 @@ function createMainWindow(): void {
   });
 
   const win = mainWindow;
-  win.once('ready-to-show', () => {
-    if (!win.isDestroyed() && !isQuitting()) win.show();
-  });
-  thumbar?.attach(mainWindow);
-  attachTrayWindow(mainWindow);
+  let revealed = false;
+
+  const revealWindow = () => {
+    if (revealed || win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
+    revealed = true;
+    clearRevealFallback();
+    win.show();
+  };
+
+  const scheduleRevealFallback = () => {
+    if (revealed || revealFallbackTimer !== null || win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
+    revealFallbackTimer = setTimeout(() => {
+      revealFallbackTimer = null;
+      revealWindow();
+    }, READY_TO_SHOW_FALLBACK_MS);
+  };
+
+  const onReadyToShow = () => revealWindow();
+  const onShow = () => {
+    if (win !== mainWindow) return;
+    revealed = true;
+    clearRevealFallback();
+  };
+  const onDidFinishLoad = () => scheduleRevealFallback();
+  const onDidFailLoad = (
+    _event: Electron.Event,
+    errorCode: number,
+    errorDescription: string,
+    _validatedURL: string,
+    isMainFrame: boolean,
+  ) => {
+    if (!isMainFrame || errorCode === -3 || revealed || win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
+    startupFailed(new Error(errorDescription || `Failed to load page (${errorCode})`));
+  };
+  const onRenderProcessGone = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
+    if (win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
+    clearRevealFallback();
+    if (!revealed) startupFailed(new Error(`Renderer process exited (${details.reason})`));
+  };
 
   // Tell the page when the window enters or leaves OS full screen, so the
   // full-screen player can show or hide its own toggle accordingly.
@@ -359,60 +414,106 @@ function createMainWindow(): void {
   // the in-app full-screen button is redundant there), while OS full screen is
   // the state the button itself enters and exits.
   const broadcastWindowState = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    mainWindow.webContents.send('bitchord-desktop:window-state', {
-      maximized: mainWindow.isMaximized(),
-      fullscreen: mainWindow.isFullScreen(),
+    if (win !== mainWindow || win.isDestroyed()) return;
+    win.webContents.send('bitchord-desktop:window-state', {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
     });
   };
-  mainWindow.on('enter-full-screen', broadcastWindowState);
-  mainWindow.on('leave-full-screen', broadcastWindowState);
-  mainWindow.on('maximize', broadcastWindowState);
-  mainWindow.on('unmaximize', broadcastWindowState);
 
-  // Sign-ins open in the app's own browser; every other link in the system's.
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (opensInApp(url)) openBrowserWindow(url, mainWindow);
-    else openExternally(url);
-    return { action: 'deny' };
-  });
-  mainWindow.webContents.on('will-navigate', (event, url) => {
+  const onWillNavigate = (event: Electron.Event, url: string) => {
+    if (win !== mainWindow || win.isDestroyed()) return;
     if (originOf(url) === PAGE_ORIGIN) return;
     event.preventDefault();
-    if (opensInApp(url)) openBrowserWindow(url, mainWindow);
+    if (opensInApp(url)) openBrowserWindow(url, win);
     else openExternally(url);
-  });
+  };
 
-  // With the tray on, closing hides the window and the music keeps playing (tray.ts).
-  mainWindow.on('close', (event) => mainWindow && closeToTray(mainWindow, event));
-  // Windows: logging off or shutting down closes it for real.
-  mainWindow.on('session-end', onSessionEnd);
-  // Minimised or in the tray: the page goes to the background and lets go of memory.
-  releaseMemoryWhileHidden(mainWindow);
+  const onClose = (event: Electron.Event) => {
+    if (win !== mainWindow || win.isDestroyed()) return;
+    closeToTray(win, event);
+  };
 
-  mainWindow.on('closed', () => {
+  const onClosed = () => {
+    if (win !== mainWindow) return;
+    clearActiveWindowLifecycle();
     mainWindow = null;
     discord.allPagesClosed();
     // Sign-in windows don't outlive the player (macOS keeps the app itself running).
     for (const { id } of browserWindows()) closeBrowserWindow(id);
-  });
+  };
 
-  void win.loadURL(`${PAGE_ORIGIN}/`).catch((error: unknown) => {
-    if (!win.isDestroyed() && (error as NodeJS.ErrnoException)?.code !== 'ERR_ABORTED') startupFailed(error);
+  activeWindowCleanup = () => {
+    win.removeListener('ready-to-show', onReadyToShow);
+    win.removeListener('show', onShow);
+    win.removeListener('enter-full-screen', broadcastWindowState);
+    win.removeListener('leave-full-screen', broadcastWindowState);
+    win.removeListener('maximize', broadcastWindowState);
+    win.removeListener('unmaximize', broadcastWindowState);
+    win.removeListener('close', onClose);
+    win.removeListener('closed', onClosed);
+    win.webContents.removeListener('did-finish-load', onDidFinishLoad);
+    win.webContents.removeListener('did-fail-load', onDidFailLoad);
+    win.webContents.removeListener('render-process-gone', onRenderProcessGone);
+    win.webContents.removeListener('will-navigate', onWillNavigate);
+  };
+
+  win.once('ready-to-show', onReadyToShow);
+  win.once('show', onShow);
+  win.webContents.once('did-finish-load', onDidFinishLoad);
+  win.webContents.on('did-fail-load', onDidFailLoad);
+  win.webContents.on('render-process-gone', onRenderProcessGone);
+  thumbar?.attach(win);
+  attachTrayWindow(win);
+
+  win.on('enter-full-screen', broadcastWindowState);
+  win.on('leave-full-screen', broadcastWindowState);
+  win.on('maximize', broadcastWindowState);
+  win.on('unmaximize', broadcastWindowState);
+
+  // Sign-ins open in the app's own browser; every other link in the system's.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (win === mainWindow && !win.isDestroyed()) {
+      if (opensInApp(url)) openBrowserWindow(url, win);
+      else openExternally(url);
+    }
+    return { action: 'deny' };
   });
-  if (DEV) mainWindow.webContents.openDevTools({ mode: 'detach' });
+  win.webContents.on('will-navigate', onWillNavigate);
+
+  // With the tray on, closing hides the window and the music keeps playing (tray.ts).
+  win.on('close', onClose);
+  // Windows: logging off or shutting down closes it for real.
+  win.on('session-end', onSessionEnd);
+  // Minimised or in the tray: the page goes to the background and lets go of memory.
+  releaseMemoryWhileHidden(win);
+
+  win.on('closed', onClosed);
+
+  void win
+    .loadURL(`${PAGE_ORIGIN}/`)
+    .then(() => scheduleRevealFallback())
+    .catch((error: unknown) => {
+      if (win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
+      if ((error as NodeJS.ErrnoException)?.code !== 'ERR_ABORTED') startupFailed(error);
+    });
+  if (DEV) win.webContents.openDevTools({ mode: 'detach' });
 }
 
 /** Brings the window back: from the tray, the dock, or launching BitChord again. */
 function showMainWindow(): void {
-  if (!mainWindow) return createMainWindow();
+  if (shuttingDown || isQuitting()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return createMainWindow();
+  clearRevealFallback();
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
 }
 
 function startupFailed(error: unknown): void {
-  if (isQuitting()) return;
+  if (startupFailureReported || shuttingDown || isQuitting()) return;
+  startupFailureReported = true;
+  clearRevealFallback();
   console.error('BitChord startup failed', error);
   dialog.showErrorBox('BitChord could not start', error instanceof Error ? error.message : String(error));
   app.quit();
@@ -451,6 +552,7 @@ function serveDownloadedCovers(): void {
   });
 }
 
+if (hasSingleInstanceLock) {
 app.whenReady().then(async () => {
   try {
     ensureAppFolders();
@@ -643,6 +745,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  shuttingDown = true;
+  clearActiveWindowLifecycle();
   disposeExclusiveSync();
   thumbar?.dispose();
   playbackFlush();
@@ -650,3 +754,4 @@ app.on('before-quit', () => {
   flushDesktopSettings();
   configFlush();
 });
+}
