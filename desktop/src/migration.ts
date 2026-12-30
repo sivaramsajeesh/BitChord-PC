@@ -586,24 +586,28 @@ function migrateDesktopPrefs(paths: MigrationPaths): MigrationItemResult {
 }
 
 function copyModelFileAtomically(srcFile: string, dstFile: string): void {
-  const tmpFile = `${dstFile}.${process.pid}.${randomBytes(6).toString('hex')}.part`;
-  let staged = false;
-  let committed = false;
-  try {
-    copyFileSync(srcFile, tmpFile, fsConstants.COPYFILE_EXCL);
-    staged = true;
-    // Hard-link commits atomically and fails with EEXIST if dstFile exists or appears concurrently.
-    linkSync(tmpFile, dstFile);
-    committed = true;
-  } finally {
-    if (staged) {
+  // A valid model filename can already occupy the entire component limit.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const temp = join(dirname(dstFile), `.bitchord-${randomBytes(12).toString('hex')}.part`);
+    try {
+      copyFileSync(srcFile, temp, fsConstants.COPYFILE_EXCL);
+    } catch (error) {
+      // Only EEXIST from the final link means another writer won the model name.
+      if (isEexist(error)) continue;
+      throw error;
+    }
+    try {
+      linkSync(temp, dstFile);
+      return;
+    } finally {
       try {
-        rmSync(tmpFile, { force: true });
-      } catch (cleanupError) {
-        if (!committed) throw cleanupError;
+        rmSync(temp, { force: true });
+      } catch {
+        // An ignored .part must not change the outcome of the final link.
       }
     }
   }
+  throw new Error('Could not reserve a temporary model file. Try importing again.');
 }
 
 function migrateModels(paths: MigrationPaths): MigrationItemResult {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { MigrationPaths } from './migration';
 
 const mocks = vi.hoisted(() => ({
@@ -57,7 +57,7 @@ describe('atomic model copy staging', () => {
     expect(mocks.copyFileSync).toHaveBeenCalledTimes(1);
     const stagedPath = String(mocks.copyFileSync.mock.calls[0]?.[1]);
     expect(stagedPath.endsWith('.part')).toBe(true);
-    expect(stagedPath.startsWith(`${dst}.`)).toBe(true);
+    expect(dirname(stagedPath)).toBe(dstDir);
     expect(mocks.linkSync).toHaveBeenCalledWith(stagedPath, dst);
     expect(mocks.rmSync).toHaveBeenCalledWith(stagedPath, { force: true });
     expect(readFileSync(dst, 'utf8')).toBe('complete-bytes');
@@ -95,16 +95,33 @@ describe('atomic model copy staging', () => {
     expect(readdirSync(dstDir).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 
-  it('does not delete a pre-existing colliding .part file if COPYFILE_EXCL fails on tmpFile', () => {
-    mocks.copyFileSync.mockImplementationOnce(() => {
-      const err = new Error('EEXIST') as NodeJS.ErrnoException;
-      err.code = 'EEXIST';
-      throw err;
+  it('retries a staging name collision without deleting another writer’s file', () => {
+    let other = '';
+    mocks.copyFileSync.mockImplementationOnce((_src: string, temp: string) => {
+      other = temp;
+      writeFileSync(other, 'in progress');
+      throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
     });
 
     const result = runMigration(paths, ['models']);
-    expect(result.items[0]).toMatchObject({ status: 'skipped-existing', copiedFiles: 0, skippedFiles: 1, failedFiles: 0 });
+    expect(result.items[0]).toMatchObject({ status: 'copied', copiedFiles: 1, skippedFiles: 0 });
+    expect(readFileSync(other, 'utf8')).toBe('in progress');
+    expect(readFileSync(join(paths.targetUserData, 'models', 'voice.onnx'), 'utf8')).toBe('complete-bytes');
+  });
+
+  it('reports repeated staging collisions as a failure instead of an existing model', () => {
+    mocks.copyFileSync.mockImplementation(() => {
+      throw Object.assign(new Error('EEXIST'), { code: 'EEXIST' });
+    });
+    expect(runMigration(paths, ['models']).items[0]).toMatchObject({ status: 'failed', failedFiles: 1 });
     expect(mocks.rmSync).not.toHaveBeenCalled();
+  });
+
+  it('can import a long valid filename without extending it for staging', () => {
+    const name = '音'.repeat(80) + '.onnx';
+    writeFileSync(join(paths.sourceUserData, 'models', name), 'model');
+    expect(runMigration(paths, ['models']).items[0]).toMatchObject({ status: 'copied', copiedFiles: 2 });
+    expect(readFileSync(join(paths.targetUserData, 'models', name), 'utf8')).toBe('model');
   });
 
   it('does not mask a successful commit if removing the .part file throws', () => {
