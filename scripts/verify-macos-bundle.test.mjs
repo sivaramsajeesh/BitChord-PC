@@ -11,7 +11,6 @@ import { verifyAppBundle, verifyMachOFile, verifyMachOSlice } from './verify-mac
 const SCRIPT_PATH = fileURLToPath(new URL('./verify-macos-bundle.mjs', import.meta.url));
 const CPU_ARM64 = 0x0100000c;
 const CPU_X86_64 = 0x01000007;
-const MH_MAGIC_64 = 0xcffaedfe;
 const FAT_MAGIC = 0xcafebabe;
 const LC_CODE_SIGNATURE = 0x1d;
 const CSMAGIC_EMBEDDED_SIGNATURE = 0xfade0cc0;
@@ -36,7 +35,8 @@ function buildMachOSlice({
   const codeBuf = Buffer.alloc(paddedCodeLen, 0x90);
 
   // mach_header_64 (LE)
-  codeBuf.writeUInt32LE(MH_MAGIC_64, 0);
+  // Raw header bytes from a little-endian 64-bit Electron executable.
+  codeBuf.set([0xcf, 0xfa, 0xed, 0xfe], 0);
   codeBuf.writeUInt32LE(cputype, 4);
   codeBuf.writeUInt32LE(0, 8); // cpusubtype
   codeBuf.writeUInt32LE(2, 12); // MH_EXECUTE
@@ -178,6 +178,12 @@ afterEach(() => {
 });
 
 describe('verify-macos-bundle', () => {
+  it('rejects byte-swapped magic on a little-endian arm64 slice', () => {
+    const slice = buildMachOSlice({ cputype: CPU_ARM64 });
+    slice.set([0xfe, 0xed, 0xfa, 0xcf], 0);
+    assert.throws(() => verifyMachOSlice(slice, 'arm64'), /Unsupported Mach-O magic/);
+  });
+
   it('verifies a signed arm64 .app bundle including nested helper, framework, dylib, node, and app.asar', () => {
     const appPath = buildTestAppBundle(tempRoot, { cputype: CPU_ARM64 });
     const res = verifyAppBundle({ appPath, arch: 'arm64' });

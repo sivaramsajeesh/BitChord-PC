@@ -21,7 +21,7 @@ import {
 import { basename, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const MH_MAGIC_64 = 0xcffaedfe;
+const MH_MAGIC_64 = 0xfeedfacf;
 const FAT_MAGIC = 0xcafebabe;
 const CPU_TYPE_ARM64 = 0x0100000c;
 const CPU_TYPE_X86_64 = 0x01000007;
