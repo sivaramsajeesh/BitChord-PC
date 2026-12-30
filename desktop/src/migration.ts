@@ -3,6 +3,7 @@ import {
   closeSync,
   constants as fsConstants,
   copyFileSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -11,6 +12,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 
 /**
@@ -583,6 +585,27 @@ function migrateDesktopPrefs(paths: MigrationPaths): MigrationItemResult {
   }
 }
 
+function copyModelFileAtomically(srcFile: string, dstFile: string): void {
+  const tmpFile = `${dstFile}.${process.pid}.${randomBytes(6).toString('hex')}.part`;
+  let staged = false;
+  let committed = false;
+  try {
+    copyFileSync(srcFile, tmpFile, fsConstants.COPYFILE_EXCL);
+    staged = true;
+    // Hard-link commits atomically and fails with EEXIST if dstFile exists or appears concurrently.
+    linkSync(tmpFile, dstFile);
+    committed = true;
+  } finally {
+    if (staged) {
+      try {
+        rmSync(tmpFile, { force: true });
+      } catch (cleanupError) {
+        if (!committed) throw cleanupError;
+      }
+    }
+  }
+}
+
 function migrateModels(paths: MigrationPaths): MigrationItemResult {
   const sourcePath = join(paths.sourceUserData, 'models');
   const destPath = join(paths.targetUserData, 'models');
@@ -677,7 +700,7 @@ function migrateModels(paths: MigrationPaths): MigrationItemResult {
 
       try {
         mkdirSync(dstDir, { recursive: true });
-        copyFileSync(srcFile, dstFile, fsConstants.COPYFILE_EXCL);
+        copyModelFileAtomically(srcFile, dstFile);
         copiedFiles += 1;
       } catch (error) {
         if (isEexist(error)) {

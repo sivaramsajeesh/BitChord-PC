@@ -4,6 +4,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -503,6 +504,37 @@ describe('runMigration', () => {
       expect(models?.errors.length).toBe(1);
     }
     expect(readFileSync(join(paths.targetUserData, 'models', 'readable.onnx'), 'utf8')).toBe('ok');
+  });
+
+  it('leaves no destination or .part file after an unreadable model copy and succeeds on retry', () => {
+    const src = join(paths.sourceUserData, 'models', 'retry.onnx');
+    const dstDir = join(paths.targetUserData, 'models');
+    const dst = join(dstDir, 'retry.onnx');
+    writeFile(src, 'complete-model-bytes');
+    chmodSync(src, 0o000);
+
+    let readable = false;
+    try {
+      readFileSync(src);
+      readable = true;
+    } catch {
+      readable = false;
+    }
+
+    const first = runMigration(paths, ['models']);
+    chmodSync(src, 0o600);
+    if (!readable) {
+      expect(first.items[0]?.status).toBe('failed');
+      expect(existsSync(dst)).toBe(false);
+      expect(existsSync(dstDir) ? readdirSync(dstDir).filter((name) => name.endsWith('.part')) : []).toEqual([]);
+      const second = runMigration(paths, ['models']);
+      expect(second.items[0]).toMatchObject({ status: 'copied', copiedFiles: 1, skippedFiles: 0, failedFiles: 0 });
+      expect(readFileSync(dst, 'utf8')).toBe('complete-model-bytes');
+      expect(readdirSync(dstDir).filter((name) => name.endsWith('.part'))).toEqual([]);
+    } else {
+      expect(first.items[0]?.status).toBe('copied');
+      expect(readdirSync(dstDir).filter((name) => name.endsWith('.part'))).toEqual([]);
+    }
   });
 });
 

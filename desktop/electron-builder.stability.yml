@@ -6,6 +6,10 @@ extends: ./electron-builder.yml
 appId: io.github.sivaramsajeesh.bitchord-stability
 productName: BitChord Stability
 artifactName: BitChord-Stability-${version}-${os}-${arch}.${ext}
+extraMetadata:
+  # Keeps Electron's Linux WM_CLASS / Wayland app_id aligned with the .desktop
+  # entry without modifying desktop/package.json or upstream builds.
+  desktopName: bitchord-stability.desktop
 
 nsis:
   # Overrides build/installer.nsh so the fork never uninstalls the legacy
@@ -16,6 +20,7 @@ nsis:
 
 linux:
   executableName: bitchord-stability
+  syncDesktopName: true
 
 # The scoped npm name otherwise falls back to the display name, which contains a space.
 deb:
