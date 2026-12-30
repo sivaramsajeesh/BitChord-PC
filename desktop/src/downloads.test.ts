@@ -1,5 +1,5 @@
 import { writeFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { copyFile, link, open, readdir, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,10 @@ let musicRoot = '';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const fs = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...fs, readdir: vi.fn(fs.readdir) };
+  return {
+    ...fs, readdir: vi.fn(fs.readdir), open: vi.fn(fs.open), link: vi.fn(fs.link),
+    rename: vi.fn(fs.rename), copyFile: vi.fn(fs.copyFile),
+  };
 });
 
 vi.mock('electron', () => ({
@@ -239,6 +242,88 @@ describe('desktop downloads storage', () => {
     expect(await findAnimatedArt({ songPath: song2 })).not.toBeNull();
     await deleteDownload(song2);
     expect(await findAnimatedArt({ album: 'Shared Album' })).toBeNull();
+  });
+});
+
+describe('download publication', () => {
+  const ioError = (code: string) => Object.assign(new Error(code), { code });
+
+  it('keeps a partial song out of library scans and cleans up after a full disk', async () => {
+    const dir = join(ensureAppFolders(), 'songs');
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let visible: string[] | undefined;
+    vi.mocked(open).mockImplementationOnce(async (path, flags) => {
+      const file = await fs.open(path, flags);
+      vi.spyOn(file, 'writeFile').mockImplementationOnce(async () => {
+        await file.write(Uint8Array.of(1));
+        visible = (await listDownloads()).map(item => item.fileName);
+        throw ioError('ENOSPC');
+      });
+      return file;
+    });
+    await expect(saveDownload('Incomplete', 'mp3', Uint8Array.of(1, 2))).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(visible).toEqual([]);
+    expect(await readdir(dir)).toEqual([]);
+    expect(await saveDownload('Incomplete', 'mp3', Uint8Array.of(3))).toBe(join(dir, 'Incomplete.mp3'));
+  });
+
+  it('leaves existing files alone when creating or publishing a download fails', async () => {
+    const dir = join(ensureAppFolders(), 'songs');
+    writeFileSync(join(dir, 'Existing.mp3'), 'keep');
+    vi.mocked(open).mockRejectedValueOnce(ioError('EACCES'));
+    await expect(saveDownload('Existing', 'mp3', Uint8Array.of(2))).rejects.toMatchObject({ code: 'EACCES' });
+    vi.mocked(link).mockRejectedValueOnce(ioError('EIO'));
+    await expect(saveDownload('New', 'mp3', Uint8Array.of(2))).rejects.toMatchObject({ code: 'EIO' });
+    expect(await readdir(dir)).toEqual(['Existing.mp3']);
+    expect(readFileSync(join(dir, 'Existing.mp3'), 'utf8')).toBe('keep');
+  });
+
+  it('preserves old lyrics and art if the final replacement is denied', async () => {
+    const lyrics = await saveLyrics('Song', 'lrc', 'original');
+    const art = await saveAnimatedArt('Song', 'mp4', Uint8Array.of(8));
+    vi.mocked(rename).mockRejectedValueOnce(ioError('EACCES'));
+    await expect(saveLyrics('Song', 'lrc', 'replacement')).rejects.toMatchObject({ code: 'EACCES' });
+    vi.mocked(rename).mockRejectedValueOnce(ioError('EACCES'));
+    await expect(saveAnimatedArt('Song', 'mp4', Uint8Array.of(9))).rejects.toMatchObject({ code: 'EACCES' });
+    expect(readFileSync(lyrics!, 'utf8')).toBe('original');
+    expect([...readFileSync(art!)]).toEqual([8]);
+    expect(await readdir(join(ensureAppFolders(), 'lyrics'))).toEqual(['Song.lrc']);
+    expect(await readdir(join(ensureAppFolders(), 'thumbnails'))).toEqual(['Song.mp4']);
+  });
+
+  it('ignores abandoned staging files without deleting other writers’ data', async () => {
+    const root = ensureAppFolders();
+    for (const dir of ['songs', 'lyrics', 'thumbnails']) {
+      writeFileSync(join(root, dir, '.bitchord-abandoned.part'), 'incomplete');
+    }
+    const path = await saveDownload('Recovered', 'mp3', Uint8Array.of(1));
+    expect(await listDownloads()).toMatchObject([{ path, lyricsExt: null, animatedArtExt: null }]);
+    expect(readFileSync(join(root, 'songs', '.bitchord-abandoned.part'), 'utf8')).toBe('incomplete');
+  });
+
+  it('does not retain a failed fallback reservation or overwrite competing saves', async () => {
+    const dir = join(ensureAppFolders(), 'songs');
+    vi.mocked(link).mockRejectedValue(ioError('EPERM'));
+    try {
+      vi.mocked(copyFile).mockRejectedValueOnce(ioError('ENOSPC'));
+      await expect(saveDownload('Song', 'mp3', Uint8Array.of(3))).rejects.toMatchObject({ code: 'ENOSPC' });
+      expect(await readdir(dir)).toEqual([]);
+      const paths = await Promise.all([1, 2, 3].map(id => saveDownload('Song', 'mp3', Uint8Array.of(id))));
+      expect(paths.map(path => readFileSync(path!)[0])).toEqual([1, 2, 3]);
+      expect((await readdir(dir)).sort()).toEqual(['Song (2).mp3', 'Song (3).mp3', 'Song.mp3']);
+    } finally {
+      vi.mocked(link).mockReset();
+    }
+  });
+
+  it('keeps exclusive naming on volumes without hard links', async () => {
+    const original = await saveDownload('Song', 'mp3', Uint8Array.of(1));
+    vi.mocked(link).mockRejectedValueOnce(ioError('ENOTSUP')).mockRejectedValueOnce(ioError('ENOTSUP'));
+    const second = await saveDownload('Song', 'mp3', Uint8Array.of(2));
+    expect(copyFile).toHaveBeenCalledWith(expect.any(String), second, expect.any(Number));
+    expect(second).toBe(join(ensureAppFolders(), 'songs', 'Song (2).mp3'));
+    expect([...readFileSync(original!)]).toEqual([1]);
+    expect([...readFileSync(second!)]).toEqual([2]);
   });
 });
 

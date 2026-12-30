@@ -1,6 +1,7 @@
 import { shell } from 'electron';
-import { createReadStream, existsSync } from 'node:fs';
-import { lstat, open, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { constants, createReadStream, existsSync } from 'node:fs';
+import { copyFile, link, lstat, open, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, normalize, relative, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { ensureAppFolders } from './appPaths';
@@ -47,6 +48,56 @@ export function cleanFileName(name: string, sidecar = false): string {
   return /^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(\.|$)/i.test(cleaned) || !cleaned ? 'Track' : cleaned + suffix;
 }
 
+// Keep incomplete writes out of the media and sidecar indexes. Use a short
+// sibling name so long titles don't exceed the filesystem component limit.
+async function stageDownload(dir: string, bytes: Uint8Array, publish: (temp: string) => Promise<string>) {
+  const temp = join(dir, `.bitchord-${randomUUID()}.part`);
+  const file = await open(temp, 'wx');
+  try {
+    try {
+      await file.writeFile(bytes);
+    } finally {
+      await file.close();
+    }
+    return await publish(temp);
+  } finally {
+    // rename moves a sidecar, whereas link leaves the temporary name behind.
+    await unlink(temp).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') console.warn('BitChord: download cleanup failed', error.code);
+    });
+  }
+}
+
+async function replaceSidecar(dir: string, name: string, bytes: Uint8Array) {
+  const path = join(dir, name);
+  return stageDownload(dir, bytes, async (temp) => {
+    await rename(temp, path);
+    return path;
+  });
+}
+
+// FAT and some network shares lack hard links. Wait for any exclusive copy
+// seen by a concurrent scan before reading its metadata.
+const pendingCopies = new Map<string, Promise<void>>();
+
+async function publishSong(temp: string, path: string) {
+  try {
+    // Atomic create-if-absent. A plain rename could overwrite another download.
+    await link(temp, path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS' && code !== 'EPERM') throw error;
+    if (pendingCopies.has(path)) throw Object.assign(new Error('Name in use'), { code: 'EEXIST' });
+    const copy = copyFile(temp, path, constants.COPYFILE_EXCL);
+    pendingCopies.set(path, copy);
+    try {
+      await copy;
+    } finally {
+      pendingCopies.delete(path);
+    }
+  }
+}
+
 /** Writes [bytes] as [name].[extension] into `BitChord/songs` and returns its full path, or null if refused. */
 export async function saveDownload(name: unknown, extension: unknown, bytes: unknown): Promise<string | null> {
   if (typeof name !== 'string' || typeof extension !== 'string' || !(bytes instanceof Uint8Array)) return null;
@@ -54,28 +105,17 @@ export async function saveDownload(name: unknown, extension: unknown, bytes: unk
   if (!AUDIO_EXTENSIONS.has(ext) || bytes.byteLength === 0 || bytes.byteLength > MAX_BYTES) return null;
   const dir = songsDir();
   const base = cleanFileName(name);
-  for (let n = 1; ; n++) {
-    const path = join(dir, n === 1 ? base + ext : `${base} (${n})${ext}`);
-    // Reserve the name before writing so concurrent saves cannot truncate one another.
-    let file;
-    try {
-      file = await open(path, 'wx');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue;
-      throw error;
-    }
-    try {
+  return stageDownload(dir, bytes, async (temp) => {
+    for (let n = 1; ; n++) {
+      const path = join(dir, n === 1 ? base + ext : `${base} (${n})${ext}`);
       try {
-        await file.writeFile(bytes);
-      } finally {
-        await file.close();
+        await publishSong(temp, path);
+        return path;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       }
-      return path;
-    } catch (error) {
-      await unlink(path).catch(() => {});
-      throw error;
     }
-  }
+  });
 }
 
 /** Writes [content] as [name].[extension] (`.ttml` or `.lrc`) into `BitChord/lyrics`. */
@@ -85,11 +125,7 @@ export async function saveLyrics(name: unknown, extension: unknown, content: unk
   if (!LYRICS_EXTENSIONS.has(ext) || !content.trim()) return null;
   const encoded = Buffer.from(content, 'utf8');
   if (encoded.byteLength > MAX_LYRICS_BYTES) return null;
-  const dir = lyricsDir();
-  const base = cleanFileName(name, true);
-  const path = join(dir, base + ext);
-  await writeFile(path, encoded);
-  return path;
+  return replaceSidecar(lyricsDir(), cleanFileName(name, true) + ext, encoded);
 }
 
 /** Writes [bytes] as [name].[extension] animated cover video into `BitChord/thumbnails`. */
@@ -99,9 +135,7 @@ export async function saveAnimatedArt(name: unknown, extension: unknown, bytes: 
   if (!ANIMATED_ART_EXTENSIONS.has(ext) || bytes.byteLength === 0 || bytes.byteLength > MAX_ANIMATED_ART_BYTES) {
     return null;
   }
-  const path = join(thumbnailsDir(), cleanFileName(name, true) + ext);
-  await writeFile(path, bytes);
-  return path;
+  return replaceSidecar(thumbnailsDir(), cleanFileName(name, true) + ext, bytes);
 }
 
 function isInside(parent: string, target: string, allowed: Set<string>): boolean {
@@ -540,6 +574,8 @@ async function scanSongs(
   const results = await scanEntries(names, async (name): Promise<ListedDownloadFile | null> => {
     const extDot = extname(name).toLowerCase();
     const fullPath = join(songs, name);
+    const copy = pendingCopies.get(fullPath);
+    if (copy) await copy.catch(() => {}); // A failed copy may have removed the entry. Recheck below.
     const info = await songInfo(fullPath);
     if (!info?.isFile()) return null;
     const tags = await readMediaTags(fullPath).catch(() => null);
