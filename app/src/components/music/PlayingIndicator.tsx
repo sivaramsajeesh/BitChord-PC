@@ -1,11 +1,10 @@
+import { requestPlaybackFrame } from '@/lib/playbackFrame';
 import { useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from '@/data/spotify/canvas';
 import { useUi } from '@/state/ui';
 
 /** Minimum resting height ratio for each of the 3 equalizer bars; matches Android `SearchPlayingBars`. */
 export const PLAYING_BAR_MINIMUMS = [0.38, 0.78, 0.52] as const;
-
-const MOTION_FRAME_GAP_MS = 25;
 
 /**
  * Computes bar `index` height ratio in `[minimum, 1]` at elapsed time `ms`:
@@ -67,24 +66,16 @@ export function PlayingIndicator({
     apply(elapsedMsRef.current);
     if (!running) return;
 
-    let rafId = 0;
-    let lastTimestamp: number | null = null;
-    let lastPaintTimestamp = 0;
-
+    let lastTimestamp = performance.now();
     const tick = (now: number) => {
-      if (lastTimestamp !== null) {
-        elapsedMsRef.current += Math.max(0, now - lastTimestamp);
-      }
+      elapsedMsRef.current += Math.max(0, now - lastTimestamp);
       lastTimestamp = now;
-      if (now - lastPaintTimestamp >= MOTION_FRAME_GAP_MS) {
-        lastPaintTimestamp = now;
-        apply(elapsedMsRef.current);
-      }
-      rafId = requestAnimationFrame(tick);
+      apply(elapsedMsRef.current);
+      cancel = requestPlaybackFrame(tick);
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    let cancel = requestPlaybackFrame(tick);
+    return () => cancel();
   }, [running]);
 
   const bars = (

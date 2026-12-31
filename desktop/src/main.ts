@@ -116,6 +116,7 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock();
 if (!hasSingleInstanceLock) app.quit();
 
 const READY_TO_SHOW_FALLBACK_MS = 1500;
+const RENDERER_RECOVERY_TIMEOUT_MS = 30_000;
 
 let mainWindow: BrowserWindow | null = null;
 let thumbar: ThumbarController | null = null;
@@ -371,6 +372,13 @@ function createMainWindow(): void {
   const win = mainWindow;
   const contents = win.webContents;
   let revealed = false;
+  // Keep the one-attempt limit even after a successful recovery.
+  let recoveryAttempted = false;
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+  const clearRecoveryTimer = () => {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = undefined;
+  };
 
   const revealWindow = () => {
     if (revealed || win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
@@ -393,7 +401,10 @@ function createMainWindow(): void {
     revealed = true;
     clearRevealFallback();
   };
-  const onDidFinishLoad = () => scheduleRevealFallback();
+  const onDidFinishLoad = () => {
+    clearRecoveryTimer();
+    scheduleRevealFallback();
+  };
   const onDidFailLoad = (
     _event: Electron.Event,
     errorCode: number,
@@ -401,13 +412,38 @@ function createMainWindow(): void {
     _validatedURL: string,
     isMainFrame: boolean,
   ) => {
-    if (!isMainFrame || errorCode === -3 || revealed || win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
+    if (!isMainFrame || errorCode === -3 || (revealed && recoveryTimer === undefined)) return;
+    if (win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
+    clearRecoveryTimer();
     startupFailed(new Error(errorDescription || `Failed to load page (${errorCode})`));
   };
   const onRenderProcessGone = (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
     if (win !== mainWindow || win.isDestroyed() || shuttingDown || isQuitting()) return;
     clearRevealFallback();
-    if (!revealed) startupFailed(new Error(`Renderer process exited (${details.reason})`));
+    if (!revealed) {
+      startupFailed(new Error(`Renderer process exited (${details.reason})`));
+      return;
+    }
+    if (details.reason === 'clean-exit') return;
+    clearRecoveryTimer();
+    if (!recoveryAttempted) {
+      recoveryAttempted = true;
+      // An aborted navigation may never emit a terminal load event.
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined;
+        if (win !== mainWindow || win.isDestroyed()) return;
+        startupFailed(new Error('Renderer recovery timed out. Please restart BitChord.'));
+      }, RENDERER_RECOVERY_TIMEOUT_MS);
+      console.warn(`BitChord: renderer process exited (${details.reason}), attempting single reload`);
+      try {
+        contents.reload();
+      } catch (error) {
+        clearRecoveryTimer();
+        startupFailed(error);
+      }
+      return;
+    }
+    startupFailed(new Error(`Renderer process exited (${details.reason})`));
   };
 
   // Tell the page when the window enters or leaves OS full screen, so the
@@ -446,6 +482,7 @@ function createMainWindow(): void {
   };
 
   activeWindowCleanup = () => {
+    clearRecoveryTimer();
     win.removeListener('ready-to-show', onReadyToShow);
     win.removeListener('show', onShow);
     win.removeListener('enter-full-screen', broadcastWindowState);
@@ -463,7 +500,7 @@ function createMainWindow(): void {
 
   win.once('ready-to-show', onReadyToShow);
   win.once('show', onShow);
-  contents.once('did-finish-load', onDidFinishLoad);
+  contents.on('did-finish-load', onDidFinishLoad);
   contents.on('did-fail-load', onDidFailLoad);
   contents.on('render-process-gone', onRenderProcessGone);
   thumbar?.attach(win);

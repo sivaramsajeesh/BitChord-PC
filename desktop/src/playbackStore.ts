@@ -1,3 +1,4 @@
+import { readDownloadQueue, type SavedDownloadQueue } from '@bitchord/shared';
 import { readConfigJson, writeConfigJson } from './appPaths';
 
 const PLAYBACK_FILE = 'playback.json';
@@ -21,6 +22,7 @@ export interface SavedPlaybackSource {
 }
 
 export interface SavedPlayback {
+  downloadQueue?: SavedDownloadQueue;
   /** Signed-in channel id (e.g. "0:own"), 'anonymous', or null. */
   accountId: string | null;
   track: SavedPlaybackTrack;
@@ -49,6 +51,7 @@ function normalize(raw: unknown): SavedPlayback | null {
   const obj = raw as Partial<SavedPlayback>;
   const t = obj.track as Partial<SavedPlaybackTrack> | undefined;
   if (!t || typeof t !== 'object' || typeof t.videoId !== 'string' || !t.videoId) return null;
+  const downloadQueue = readDownloadQueue(obj.downloadQueue, t.videoId);
   const pos = Number(obj.positionSec);
   const dur = Number(obj.durationSec);
   const aliasVideoIds = Array.isArray(obj.aliasVideoIds)
@@ -77,6 +80,7 @@ function normalize(raw: unknown): SavedPlayback | null {
       index: typeof t.index === 'number' && Number.isFinite(t.index) ? t.index : null,
       plays: typeof t.plays === 'string' ? t.plays : null,
     },
+    ...(downloadQueue && { downloadQueue }),
     ...(aliasVideoIds.length > 0 && { aliasVideoIds }),
     ...(recentVideoIds.length > 0 && { recentVideoIds }),
     positionSec: Number.isFinite(pos) && pos >= 0 ? pos : 0,
@@ -134,8 +138,7 @@ export function playbackFlush(): void {
     writing = undefined;
   }
   if (!dirty || !cache) return;
-  dirty = false;
-  writeConfigJson(PLAYBACK_FILE, cache);
+  dirty = !writeConfigJson(PLAYBACK_FILE, cache);
 }
 
 function scheduleFlush(): void {

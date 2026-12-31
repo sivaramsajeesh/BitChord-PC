@@ -23,9 +23,19 @@ export function configGet(): Record<string, unknown> {
 /** Merges [patch] into the saved config and schedules a debounced write. */
 export function configSet(patch: Record<string, unknown>): void {
   load();
+  let changed = false;
   for (const [key, value] of Object.entries(patch)) {
-    cache[key] = structuredClone(value);
+    try {
+      // IPC accepts cycles and BigInts. Keep the last usable value for a bad key.
+      const copy = structuredClone(value);
+      JSON.stringify(copy);
+      Object.defineProperty(cache, key, { value: copy, enumerable: true, writable: true, configurable: true });
+      changed = true;
+    } catch {
+      console.error('BitChord: skipped an unserializable setting');
+    }
   }
+  if (!changed) return;
   dirty = true;
   scheduleFlush();
 }
@@ -37,8 +47,7 @@ export function configFlush(): void {
     writing = undefined;
   }
   if (!dirty) return;
-  dirty = false;
-  writeConfigJson(SETTINGS_FILE, cache);
+  dirty = !writeConfigJson(SETTINGS_FILE, cache);
 }
 
 function scheduleFlush(): void {

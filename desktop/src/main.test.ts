@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 class FakeWebContents extends EventEmitter {
   id = 1;
   send = vi.fn();
+  reload = vi.fn();
   setWindowOpenHandler = vi.fn();
   openDevTools = vi.fn();
   setBackgroundThrottling = vi.fn();
@@ -527,5 +528,105 @@ describe('main startup and renderer lifecycle', () => {
     await flushMicrotasks();
 
     expect(dialogMock.showErrorBox).not.toHaveBeenCalled();
+  });
+
+  it('reloads once on post-display render-process-gone and fails with one error box on repeat crash', async () => {
+    await bootMain();
+    const win = createdWindows[0]!;
+
+    win.emit('ready-to-show');
+    expect(win.show).toHaveBeenCalledTimes(1);
+
+    // First unexpected post-display crash triggers one bounded reload without error box or quit.
+    win.webContents.emit('render-process-gone', {}, { reason: 'killed', exitCode: 137 });
+    await flushMicrotasks();
+    expect(win.webContents.reload).toHaveBeenCalledTimes(1);
+    expect(dialogMock.showErrorBox).not.toHaveBeenCalled();
+    expect(appMock.quit).not.toHaveBeenCalled();
+
+    // Repeat crash after the single reload reports one actionable error and quits (no reload loop).
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+    win.webContents.emit('render-process-gone', {}, { reason: 'oom', exitCode: 2 });
+    await flushMicrotasks();
+    expect(win.webContents.reload).toHaveBeenCalledTimes(1);
+    expect(dialogMock.showErrorBox).toHaveBeenCalledTimes(1);
+    expect(dialogMock.showErrorBox.mock.calls[0]?.[1]).toMatch(/crashed/i);
+    expect(appMock.quit).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports a failed recovery navigation exactly once without reloading again', async () => {
+    await bootMain();
+    const win = createdWindows[0]!;
+    win.emit('ready-to-show');
+    const page = win.webContents;
+    page.emit('did-finish-load');
+    page.emit('render-process-gone', {}, { reason: 'crashed' });
+    page.emit('did-fail-load', {}, -3, 'ERR_ABORTED', '', true);
+    page.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', false);
+    expect(appMock.quit).not.toHaveBeenCalled();
+    page.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', true);
+    page.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', true);
+    expect(page.reload).toHaveBeenCalledOnce();
+    expect(dialogMock.showErrorBox).toHaveBeenCalledOnce();
+    expect(appMock.quit).toHaveBeenCalledOnce();
+  });
+
+  it('bounds an aborted recovery that never completes or reports a terminal failure', async () => {
+    await bootMain();
+    const win = createdWindows[0]!;
+    win.emit('ready-to-show');
+    win.webContents.emit('render-process-gone', {}, { reason: 'killed' });
+    win.webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', '', true);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(appMock.quit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(dialogMock.showErrorBox.mock.calls[0]?.[1]).toMatch(/timed out/i);
+    expect(appMock.quit).toHaveBeenCalledOnce();
+    expect(win.webContents.reload).toHaveBeenCalledOnce();
+  });
+
+  it('cancels the recovery deadline when the window closes', async () => {
+    await bootMain();
+    const win = createdWindows[0]!;
+    win.emit('ready-to-show');
+    win.webContents.emit('render-process-gone', {}, { reason: 'killed' });
+    win.emit('closed');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(dialogMock.showErrorBox).not.toHaveBeenCalled();
+  });
+
+  it('handles a synchronous renderer reload failure', async () => {
+    await bootMain();
+    const win = createdWindows[0]!;
+    win.emit('ready-to-show');
+    win.webContents.reload.mockImplementationOnce(() => { throw new Error('Reload failed'); });
+    win.webContents.emit('render-process-gone', {}, { reason: 'killed' });
+    expect(dialogMock.showErrorBox).toHaveBeenCalledOnce();
+    expect(appMock.quit).toHaveBeenCalledOnce();
+  });
+
+  it('stops handling navigation failures as recovery errors after reload succeeds', async () => {
+    await bootMain();
+    const win = createdWindows[0]!;
+    win.emit('ready-to-show');
+    win.webContents.emit('did-finish-load');
+    win.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    win.webContents.emit('did-finish-load');
+    win.webContents.emit('did-fail-load', {}, -2, 'ERR_FAILED', '', true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(appMock.quit).not.toHaveBeenCalled();
+  });
+
+  it('ignores clean-exit render-process-gone after the window is visible', async () => {
+    await bootMain();
+    const win = createdWindows[0]!;
+
+    win.emit('ready-to-show');
+    win.webContents.emit('render-process-gone', {}, { reason: 'clean-exit', exitCode: 0 });
+    await flushMicrotasks();
+
+    expect(win.webContents.reload).not.toHaveBeenCalled();
+    expect(dialogMock.showErrorBox).not.toHaveBeenCalled();
+    expect(appMock.quit).not.toHaveBeenCalled();
   });
 });

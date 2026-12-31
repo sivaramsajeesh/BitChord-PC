@@ -54,14 +54,6 @@ function loadDownloaded(): Record<string, string> {
   }
 }
 
-export function persistDownloaded(downloaded: Record<string, string>): void {
-  try {
-    localStorage.setItem(DOWNLOADED_KEY, JSON.stringify(downloaded));
-  } catch {
-    // Storage full or unavailable.
-  }
-}
-
 function loadDownloadedMeta(): Record<string, DownloadedTrackMeta> {
   try {
     const parsed = JSON.parse(localStorage.getItem(DOWNLOADED_META_KEY) ?? '{}') as Record<string, unknown>;
@@ -77,11 +69,34 @@ function loadDownloadedMeta(): Record<string, DownloadedTrackMeta> {
   }
 }
 
-export function persistDownloadedMeta(meta: Record<string, DownloadedTrackMeta>): void {
+// Keep the video-to-file mapping ahead of rebuildable metadata. A failed
+// path write must never pair the previous paths with a newer metadata cache.
+export function persistDownloadIndex(
+  downloaded: Record<string, string>,
+  meta: Record<string, DownloadedTrackMeta>,
+): void {
+  try {
+    const paths = JSON.stringify(downloaded);
+    try {
+      localStorage.setItem(DOWNLOADED_KEY, paths);
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== 'QuotaExceededError') return;
+      // Prefer stable video IDs over cached tags when both no longer fit.
+      localStorage.removeItem(DOWNLOADED_META_KEY);
+      localStorage.setItem(DOWNLOADED_KEY, paths);
+    }
+  } catch {
+    return;
+  }
   try {
     localStorage.setItem(DOWNLOADED_META_KEY, JSON.stringify(meta));
   } catch {
-    // Storage full or unavailable.
+    // Discard stale tags after the path update. A later scan retries both.
+    try {
+      localStorage.removeItem(DOWNLOADED_META_KEY);
+    } catch {
+      // Storage may have become unavailable. Keep the live index usable.
+    }
   }
 }
 
@@ -105,8 +120,7 @@ export function setDownloadedEntry(videoId: string, path: string | null, entryMe
       downloaded[videoId] = path;
       if (entryMeta) meta[videoId] = entryMeta;
     }
-    persistDownloaded(downloaded);
-    persistDownloadedMeta(meta);
+    persistDownloadIndex(downloaded, meta);
     return { downloaded, meta };
   });
 }

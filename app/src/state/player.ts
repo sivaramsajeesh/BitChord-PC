@@ -2709,6 +2709,7 @@ export const connectPlayer = {
  * can continue from where they left off. Does nothing if playback has already begun.
  */
 export function restoreLastPlayback({
+  downloads,
   track,
   positionSec,
   source,
@@ -2718,6 +2719,7 @@ export function restoreLastPlayback({
   positionSec: number;
   source?: QueueSource | null;
   replace?: boolean;
+  downloads?: { entries: QueueEntry[]; index: number };
 }): boolean {
   if (remote()) return false;
   const state = usePlayer.getState();
@@ -2735,8 +2737,8 @@ export function restoreLastPlayback({
   restoredTrackActive = true;
   const nowPlaying = hintOf(track);
   usePlayer.setState((s) => ({
-    queue: [asEntry(track, 'context', source ?? { title: 'Continue Listening', type: 'other' })],
-    index: 0,
+    queue: downloads?.entries ?? [asEntry(track, 'context', source ?? { title: 'Continue Listening', type: 'other' })],
+    index: downloads?.index ?? 0,
     nowPlaying,
     status: 'paused',
     error: null,

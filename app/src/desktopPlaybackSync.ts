@@ -1,3 +1,6 @@
+import { MAX_DOWNLOAD_QUEUE, readDownloadQueue } from '@bitchord/shared';
+import { fallbackTrackFromPath } from '@/playback/downloadFallback';
+import { useDownloads } from '@/playback/downloadedStore';
 import type { DetectedExtension } from '@bitchord/shared/bridge';
 import { useEffect, useRef } from 'react';
 import {
@@ -15,7 +18,7 @@ import { extensionQueryKey } from '@/extension/useExtension';
 import { useYtAuth, ytAuthSnapshot } from '@/extension/useYtAuth';
 import { artistCredits } from '@/lib/artistCredits';
 import { queryClient } from '@/lib/queryClient';
-import type { QueueSource } from '@/playback/queue/timeline';
+import { asEntry, type QueueEntry, type QueueSource } from '@/playback/queue/timeline';
 import { trackLog } from '@/playback/trackLog';
 import { artistPageFor, resolveAlbumHref } from '@/shell/nowPlayingLinks';
 import {
@@ -150,6 +153,43 @@ function trackFromNowPlaying(): Track | null {
   };
 }
 
+function isDownloadsSource(source: QueueSource | null) {
+  return source?.type === 'other' && source.title === 'Downloads';
+}
+
+// The track menu inserts manual items without a source. Keep party, remote,
+// streaming and autoplay queues out of the local Downloads snapshot.
+function captureDownloads(current: string) {
+  const { queue, index } = usePlayer.getState();
+  if (queue.length < 2 || queue.length > MAX_DOWNLOAD_QUEUE) return;
+  const { downloaded } = useDownloads.getState();
+  if (!queue.every(e => Object.hasOwn(downloaded, e.track.videoId) && e.tier !== 'autoplay' &&
+    (isDownloadsSource(e.source) || (e.tier === 'user' && !e.source)))) return;
+  const tiers = queue.some(e => e.tier === 'user') ? queue.map(e => e.tier) : undefined;
+  return readDownloadQueue({ ids: queue.map(e => e.track.videoId), index, tiers }, current);
+}
+
+function resumeDownloads(saved: SavedPlayback) {
+  const queue = readDownloadQueue(saved.downloadQueue, saved.track.videoId);
+  if (!queue) return;
+  const manual = queue.tiers?.[queue.index] === 'user';
+  if (!isDownloadsSource(saved.source) && !(manual && !saved.source)) return;
+  const { downloaded, meta } = useDownloads.getState();
+  const entries: QueueEntry[] = [];
+  let index = 0;
+  queue.ids.forEach((id, i) => {
+    const current = i === queue.index;
+    if (!current && !Object.hasOwn(downloaded, id)) return;
+    if (current) index = entries.length;
+    const cached = meta[id]?.track;
+    const track = current ? saved.track :
+      cached?.videoId === id ? cached : fallbackTrackFromPath(id, downloaded[id]!).track;
+    const tier = queue.tiers?.[i] ?? 'context';
+    entries.push(asEntry(track, tier, tier === 'user' ? null : { type: 'other', title: 'Downloads' }));
+  });
+  return { entries, index };
+}
+
 function capturePlaybackSnapshot(
   lastYtHead: { accountId: string | null; videoId: string } | null,
   previousSaved: SavedPlayback | null,
@@ -188,6 +228,7 @@ function capturePlaybackSnapshot(
   return {
     accountId,
     track,
+    downloadQueue: captureDownloads(track.videoId),
     ...(aliasVideoIds && { aliasVideoIds }),
     ...(recentVideoIds.length > 0 && { recentVideoIds }),
     positionSec,
@@ -228,12 +269,12 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
   const localSavedRef = useRef<SavedPlayback | null>(null);
   const recentLocalIdsRef = useRef<string[]>([]);
 
-  const applyRestore = (choice: ResumeChoice, replace: boolean): boolean => {
+  const applyRestore = (choice: ResumeChoice, replace: boolean, downloads?: ReturnType<typeof resumeDownloads>): boolean => {
     const previousRestored = restoredVideoRef.current;
     restoredVideoRef.current = choice.track.videoId;
     restoringRef.current = true;
     try {
-      if (!restoreLastPlayback({ ...choice, replace })) {
+      if (!restoreLastPlayback({ ...choice, replace, downloads })) {
         restoredVideoRef.current = previousRestored;
         return false;
       }
@@ -268,6 +309,7 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
               source: localSaved.source,
             },
             false,
+            resumeDownloads(localSaved),
           )
         ) {
           void prefetchRestoredTrack();
@@ -320,6 +362,13 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
         return;
       }
       if (restoringRef.current) return;
+      // Editing a paused, restored queue is user intent even before Play.
+      // Ignore metadata-only refreshes that preserve the same entry order.
+      const editedDownloads = localSavedRef.current?.downloadQueue &&
+        state.nowPlaying?.videoId === restoredVideoRef.current && state.queue !== prev.queue &&
+        (state.queue.length !== prev.queue.length ||
+          state.queue.some((entry, i) => entry.entryId !== prev.queue[i]?.entryId));
+      if (editedDownloads) userInteractedRef.current = true;
       if (
         prev.nowPlaying &&
         state.nowPlaying?.videoId !== prev.nowPlaying.videoId &&
@@ -342,6 +391,8 @@ export function useDesktopPlaybackSync(onNavigate?: (to: string) => void): void 
       if (
         state.nowPlaying?.videoId !== prev.nowPlaying?.videoId ||
         state.status !== prev.status ||
+        state.queue !== prev.queue ||
+        state.index !== prev.index ||
         state.deck !== prev.deck
       ) {
         push();

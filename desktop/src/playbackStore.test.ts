@@ -22,6 +22,36 @@ afterEach(() => {
 });
 
 describe('playbackStore', () => {
+  it('round trips ordered Downloads IDs without carrying extra fields', () => {
+    playbackSaveNow({
+      track: { videoId: 'b' },
+      downloadQueue: { ids: ['a', 'b', 'a'], index: 1, ignored: true },
+    });
+    const disk = JSON.parse(readFileSync(join(musicDir, 'BitChord', 'config', 'playback.json'), 'utf8'));
+    expect(disk.downloadQueue).toEqual({ ids: ['a', 'b', 'a'], index: 1 });
+  });
+
+  it('preserves manual queue tiers across serialization', () => {
+    const downloadQueue = { ids: ['a', 'b'], tiers: ['context', 'user'], index: 1 };
+    playbackSaveNow({ track: { videoId: 'b' }, downloadQueue });
+    expect(playbackGet()?.downloadQueue).toEqual(downloadQueue);
+  });
+
+  it.each([
+    { ids: ['a', 'b'], index: 1, tiers: ['user'] },
+    { ids: ['a', 'b'], index: 1, tiers: ['context', 'autoplay'] },
+    { ids: ['a', 'b'], index: 1, tiers: 'invalid' },
+    { ids: ['a', 'b'], index: 2 },
+    { ids: ['a', 'b'], index: 0 },
+    { ids: [null, 'b'], index: 1 },
+    { ids: ['x'.repeat(1025), 'b'], index: 1 },
+    { ids: Array(3001).fill('b'), index: 0 },
+  ])('falls back to the current song for an invalid saved queue %#', downloadQueue => {
+    playbackSaveNow({ track: { videoId: 'b' }, downloadQueue });
+    expect(playbackGet()?.track.videoId).toBe('b');
+    expect(playbackGet()).not.toHaveProperty('downloadQueue');
+  });
+
   it('saves and flushes the last played track and timespan to config/playback.json', () => {
     playbackSet({
       accountId: 'anonymous',

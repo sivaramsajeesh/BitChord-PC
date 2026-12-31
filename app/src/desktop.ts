@@ -1,3 +1,4 @@
+import type { SavedDownloadQueue } from '@bitchord/shared';
 import type { ImportablePreferences } from '@bitchord/shared';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import type { ConnectEvent, ConnectSnapshot, SessionMessage } from '@bitchord/shared/connect';
@@ -93,6 +94,7 @@ export interface ExclusiveStartResult {
 }
 
 export interface SavedPlayback {
+  downloadQueue?: SavedDownloadQueue;
   accountId: string | null;
   track: Track;
   aliasVideoIds?: string[];
@@ -443,6 +445,7 @@ export interface ModelsSnapshot {
   files: { file: string; bytes: number; present: boolean }[];
   /** 0–1 over what is being fetched; null when nothing is. */
   downloading: number | null;
+  failureKind?: 'remove' | 'storage' | 'space';
   failed: string | null;
 }
 

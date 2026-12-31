@@ -1,9 +1,10 @@
+import { usePhoneDiscovery } from '@/connect/usePhoneDiscovery';
 import { Check, Laptop, Loader2, MonitorSmartphone, Settings, Smartphone, Tablet } from 'lucide-react';
 import { useNavigate } from 'react-router';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ConnectDevice } from '@bitchord/shared/connect';
 import { Menu } from '@/components/Menu';
-import { cancelPairing, pairWith, rescan, takeBack, transferTo, useConnect } from './session';
+import { cancelPairing, pairWith, takeBack, transferTo, useConnect } from './session';
 
 /**
  * The player pill's devices button, as Spotify's "Connect to a device": where
@@ -42,7 +43,7 @@ function DevicesPanel({ onDone }: { onDone: () => void }) {
   const snapshot = useConnect((s) => s.snapshot);
   const remote = useConnect((s) => s.remote);
   // Look again each time it opens: a phone that just joined shows up while it is open.
-  useEffect(() => void rescan(), []);
+  usePhoneDiscovery(snapshot?.enabled === true && !snapshot.pairing);
   const devices = snapshot?.devices ?? [];
   const pairing = snapshot?.pairing ?? null;
   const ready = devices.filter((d) => d.paired && d.connected);

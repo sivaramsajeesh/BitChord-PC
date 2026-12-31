@@ -1,3 +1,4 @@
+import { usePhoneDiscovery } from '@/connect/usePhoneDiscovery';
 import { Laptop, Monitor, Plus, Smartphone, Wifi } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ConnectAddon, ConnectDevice } from '@bitchord/shared/connect';
@@ -15,7 +16,7 @@ import { settingsUi } from './settingsStyles';
 export default function ConnectSettingsPage() {
   const snapshot = useConnect((s) => s.snapshot);
   const [name, setName] = useState<string | null>(null);
-  useEffect(() => void rescan(), []);
+  usePhoneDiscovery(snapshot?.enabled === true && !snapshot.pairing);
   useEffect(() => void ensureAddonsLoaded(), []);
   // Re-render when this computer's own addons change, so "Added" shows.
   useAddons((s) => s.sources);
@@ -74,7 +75,14 @@ export default function ConnectSettingsPage() {
           </div>
         </section>
 
-        <h2 className={settingsUi.sectionHeader}>Your Phones</h2>
+        <div className="flex items-center justify-between">
+          <h2 className={settingsUi.sectionHeader}>Your Phones</h2>
+          {snapshot?.enabled && !snapshot.pairing && (
+            <button type="button" className={settingsUi.secondaryButton} onClick={() => void rescan()?.catch(() => {})}>
+              Search again
+            </button>
+          )}
+        </div>
         <section className={settingsUi.group}>
           {paired.length === 0 && (
             <div className={settingsUi.controlRow}>
@@ -83,7 +91,7 @@ export default function ConnectSettingsPage() {
               </span>
               <span className={settingsUi.rowText}>
                 <span>No phones paired yet</span>
-                <span className={settingsUi.rowDetail}>Open BitChord on your phone on this network, then pair it below.</span>
+                <span className={settingsUi.rowDetail}>Connect this computer to your phone’s hotspot or the same Wi-Fi. Open BitChord on Android and enable Connect. {snapshot?.enabled ? 'This page checks every 10 seconds while visible.' : 'Turn on Find Phones on This Network above.'}</span>
               </span>
             </div>
           )}

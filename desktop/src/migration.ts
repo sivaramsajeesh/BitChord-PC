@@ -599,6 +599,14 @@ function copyModelFileAtomically(srcFile: string, dstFile: string): void {
     try {
       linkSync(temp, dstFile);
       return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOTSUP' || code === 'EOPNOTSUPP' || code === 'EPERM') {
+        throw new Error(
+          `Model import requires hard links (${code}). Check folder permissions and filesystem support, or download the model in BitChord Stability.`,
+        );
+      }
+      throw error;
     } finally {
       try {
         rmSync(temp, { force: true });

@@ -78,6 +78,7 @@ export class ConnectManager {
   private readonly live = new Map<string, Live>();
   private pairing: ConnectPairing | null = null;
   private pairingCancel: (() => void) | null = null;
+  private pendingScan = false;
   private scanning: Promise<void> | null = null;
   private scanTimer: ReturnType<typeof setInterval> | null = null;
   private netTimer: ReturnType<typeof setInterval> | null = null;
@@ -112,6 +113,7 @@ export class ConnectManager {
   }
 
   private halt() {
+    this.pendingScan = false;
     if (this.scanTimer) clearInterval(this.scanTimer);
     if (this.netTimer) clearInterval(this.netTimer);
     this.scanTimer = null;
@@ -241,14 +243,23 @@ export class ConnectManager {
   // ---- Finding and dialling --------------------------------------------------------------
 
   private scanSoon() {
-    if (!this.enabled || this.scanning) return;
+    if (!this.enabled) return;
+    if (this.scanning) {
+      this.pendingScan = true;
+      return;
+    }
     this.scanning = this.scan().finally(() => {
       this.scanning = null;
+      if (this.pendingScan) {
+        this.pendingScan = false;
+        this.scanSoon();
+      }
     });
   }
 
   private async scan() {
     const [mdns, gws] = await Promise.all([browse().catch(() => [] as Found[]), gateways().catch(() => [] as string[])]);
+    if (!this.enabled) return;
     const candidates: Found[] = [...mdns];
     // Where each paired phone was last, then the gateways: both are guesses
     // until the phone's hello says who it is.
@@ -258,7 +269,7 @@ export class ConnectManager {
       }
     }
     for (const host of gws) {
-      if (!candidates.some((c) => c.host === host)) {
+      if (!candidates.some((c) => c.host === host && c.port === CONNECT_DEFAULT_PORT)) {
         candidates.push({ id: null, name: null, host, port: CONNECT_DEFAULT_PORT, via: 'gateway' });
       }
     }
@@ -273,7 +284,11 @@ export class ConnectManager {
     if (this.dialling.has(key)) return;
     this.dialling.add(key);
     try {
-      const greeting = await greet(candidate.host, candidate.port, this.own(), candidate.via === 'mdns' ? 3000 : 1500);
+      const greeting = await greet(candidate.host, candidate.port, this.own(), 3000);
+      if (!this.enabled) {
+        greeting.socket.close('off');
+        return;
+      }
       const id = greeting.hello.id;
       const found: Found = { ...candidate, id, name: greeting.hello.name };
       const entry = this.entry(id);

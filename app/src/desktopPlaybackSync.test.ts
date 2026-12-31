@@ -3,6 +3,7 @@
 import { StrictMode, act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useDownloads } from './playback/downloadedStore';
 import type { Track } from './data/music/types';
 
 const song: Track = {
@@ -239,6 +240,97 @@ describe('useDesktopPlaybackSync', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+  });
+
+  it('restores a paused Downloads queue, skips missing neighbors and preserves duplicate positions', async () => {
+    const previous = useDownloads.getState();
+    const source = { title: 'Downloads', type: 'other' };
+    const spy = vi.spyOn(playerModule, 'prefetchRestoredTrack').mockResolvedValue();
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    useDownloads.setState({
+      downloaded: { [song.videoId]: 'a.wav', [phoneSong.videoId]: 'b.wav' },
+      meta: { [phoneSong.videoId]: { track: phoneSong, ext: 'wav', downloadedAt: 1, sizeBytes: 100 } },
+    });
+    localPlaybackMock = async () => ({
+      accountId: 'anonymous', track: song, positionSec: 25, durationSec: 200, source,
+      downloadQueue: { ids: ['missing', phoneSong.videoId, song.videoId, phoneSong.videoId], index: 2 },
+    });
+    try {
+      await act(async () => root.render(createElement(Harness, { tick: 1 })));
+      const state = usePlayer.getState();
+      expect(state.queue.map(e => e.track.videoId)).toEqual([phoneSong.videoId, song.videoId, phoneSong.videoId]);
+      expect(new Set(state.queue.map(e => e.entryId)).size).toBe(3);
+      expect(state.index).toBe(1);
+      expect(state.status).toBe('paused');
+      await act(async () => usePlayer.setState({ status: 'playing' }));
+      expect(savedSnapshots.at(-1)).toMatchObject({
+        downloadQueue: { ids: [phoneSong.videoId, song.videoId, phoneSong.videoId], index: 1 },
+      });
+      await act(async () => usePlayer.setState({ status: 'paused' }));
+      await act(async () => usePlayer.setState({ queue: state.queue.slice(0, 2) }));
+      expect(savedSnapshots.at(-1)).toMatchObject({ downloadQueue: { ids: [phoneSong.videoId, song.videoId], index: 1 } });
+    } finally {
+      useDownloads.setState(previous);
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps manual positions aligned after a missing entry and saves another Play Next', async () => {
+    const previous = useDownloads.getState();
+    const spy = vi.spyOn(playerModule, 'prefetchRestoredTrack').mockResolvedValue();
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    useDownloads.setState({ downloaded: { [song.videoId]: 'a.wav', [phoneSong.videoId]: 'b.wav' }, meta: {} });
+    localPlaybackMock = async () => ({
+      accountId: 'anonymous', track: song, positionSec: 25, durationSec: 200, source: null,
+      downloadQueue: {
+        ids: ['missing', song.videoId, phoneSong.videoId, song.videoId],
+        tiers: ['user', 'user', 'user', 'context'], index: 1,
+      },
+    });
+    try {
+      await act(async () => root.render(createElement(Harness, { tick: 1 })));
+      const state = usePlayer.getState();
+      expect(state.index).toBe(0);
+      expect(state.queue.map(e => e.tier)).toEqual(['user', 'user', 'context']);
+      expect(state.status).toBe('paused');
+      await act(async () => state.playNext([song]));
+      expect(savedSnapshots.at(-1)).toMatchObject({ downloadQueue: {
+        ids: [song.videoId, song.videoId, phoneSong.videoId, song.videoId],
+        tiers: ['user', 'user', 'user', 'context'], index: 0,
+      } });
+      await act(async () => state.addToQueue([phoneSong], { type: 'queue', title: 'Listen Together' }));
+      expect(savedSnapshots.at(-1)).not.toHaveProperty('downloadQueue.ids');
+    } finally {
+      useDownloads.setState(previous);
+      spy.mockRestore();
+    }
+  });
+
+  it.each([true, false])('persists edits before first play with metadata available = %s', async (cached) => {
+    const previous = useDownloads.getState();
+    const spy = vi.spyOn(playerModule, 'prefetchRestoredTrack').mockResolvedValue();
+    authStatusMock = { state: 'ready', auth: { signedIn: false, active: null } };
+    useDownloads.setState({
+      downloaded: { [song.videoId]: 'a.wav', [phoneSong.videoId]: 'Artist - Fallback.wav' },
+      meta: cached ? { [phoneSong.videoId]: { track: phoneSong, ext: 'wav', downloadedAt: 1, sizeBytes: 100 } } : {},
+    });
+    localPlaybackMock = async () => ({
+      accountId: 'anonymous', track: song, positionSec: 25, durationSec: 200,
+      source: { title: 'Downloads', type: 'other' },
+      downloadQueue: { ids: [song.videoId, phoneSong.videoId], index: 0 },
+    });
+    try {
+      await act(async () => root.render(createElement(Harness, { tick: 1 })));
+      const { queue } = usePlayer.getState();
+      expect(queue[1]?.track.title).toBe(cached ? phoneSong.title : 'Fallback');
+      expect(savedSnapshots).toHaveLength(0);
+      await act(async () => usePlayer.setState({ queue: queue.slice(0, 1) }));
+      expect(savedSnapshots.at(-1)).toMatchObject({ positionSec: 25, track: { videoId: song.videoId } });
+      expect(savedSnapshots.at(-1)).not.toHaveProperty('downloadQueue.ids');
+    } finally {
+      useDownloads.setState(previous);
+      spy.mockRestore();
+    }
   });
 
   it('shows local cached track immediately before auth settles, then syncs phone track and caches it', async () => {

@@ -18,8 +18,7 @@ import { trackLog } from '@/playback/trackLog';
 import {
   hasLocalDownload,
   localDownloadUrlForPath,
-  persistDownloaded,
-  persistDownloadedMeta,
+  persistDownloadIndex,
   resolveLocalDownload,
   setDownloadedEntry,
   useDownloads,
@@ -83,7 +82,11 @@ export const useDownloadSettings = create<DownloadSettings>()(() => loadSettings
 
 export function setDownloadSettings(change: Partial<DownloadSettings>): void {
   useDownloadSettings.setState(change);
-  localStorage.setItem(PREFS_KEY, JSON.stringify(useDownloadSettings.getState()));
+  try {
+    localStorage.setItem(PREFS_KEY, JSON.stringify(useDownloadSettings.getState()));
+  } catch {
+    toast('Download settings changed for this session only. Check available storage.');
+  }
 }
 
 const controllers = new Map<string, AbortController>();
@@ -184,8 +187,7 @@ export async function removeDownloadsByIds(videoIds: string[], toastMessage?: st
       delete downloaded[id];
       delete meta[id];
     }
-    persistDownloaded(downloaded);
-    persistDownloadedMeta(meta);
+    persistDownloadIndex(downloaded, meta);
     return { downloaded, meta };
   });
 
@@ -286,8 +288,7 @@ export async function syncDownloadsWithDisk(): Promise<void> {
   }
 
   useDownloads.setState({ downloaded: nextDownloaded, meta: nextMeta });
-  persistDownloaded(nextDownloaded);
-  persistDownloadedMeta(nextMeta);
+  persistDownloadIndex(nextDownloaded, nextMeta);
 }
 
 const ADDON_FILE_LIMIT = 1024 * 1024 * 1024;

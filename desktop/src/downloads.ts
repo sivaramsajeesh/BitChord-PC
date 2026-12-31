@@ -1,8 +1,8 @@
 import { shell } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { constants, createReadStream, existsSync } from 'node:fs';
-import { copyFile, link, lstat, open, readdir, readFile, rename, stat, unlink } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join, normalize, relative, sep } from 'node:path';
+import { constants, createReadStream, existsSync, lstatSync, readFileSync } from 'node:fs';
+import { copyFile, link, lstat, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { ensureAppFolders } from './appPaths';
 import { readEmbeddedCover, readMediaTags, type EmbeddedCover, type MediaFileTags } from './mediaTags';
@@ -56,6 +56,7 @@ async function stageDownload(dir: string, bytes: Uint8Array, publish: (temp: str
   try {
     try {
       await file.writeFile(bytes);
+      await file.sync();
     } finally {
       await file.close();
     }
@@ -76,19 +77,72 @@ async function replaceSidecar(dir: string, name: string, bytes: Uint8Array) {
   });
 }
 
-// FAT and some network shares lack hard links. Wait for any exclusive copy
-// seen by a concurrent scan before reading its metadata.
+// On volumes without hard links a process exit can leave a short file under
+// its final name. Flush the expected length before starting the exclusive copy.
+// Never remove an ambiguous destination or another writer's marker.
 const pendingCopies = new Map<string, Promise<void>>();
+const markerName = (name: string) => `.${name}.bc-part`;
+const markerPath = (path: string) => join(dirname(path), markerName(basename(path)));
 
-async function publishSong(temp: string, path: string) {
+function isShortCopy(record: string, size: number): boolean {
+  const match = /^BitChord:([1-9]\d{0,9})$/.exec(record);
+  return !!match && size < Number(match[1]);
+}
+
+function incompleteCopy(path: string, size: number): boolean {
+  const marker = markerPath(path);
+  try {
+    const info = lstatSync(marker, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > 32) return false;
+    return isShortCopy(readFileSync(marker, 'utf8'), size);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENAMETOOLONG') return false;
+    throw error;
+  }
+}
+
+async function copySong(temp: string, path: string, size: number) {
+  const marker = markerPath(path);
+  const file = await open(marker, 'wx');
+  let retain = false;
+  try {
+    try {
+      await file.writeFile(`BitChord:${size}`);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    retain = true;
+    try {
+      await copyFile(temp, path, constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST' || await songInfo(path).catch(() => undefined) === null) {
+        retain = false;
+      }
+      throw error;
+    }
+    const copied = await lstat(path);
+    if (!copied.isFile() || copied.size !== size) throw new Error('Incomplete download copy');
+    retain = false;
+  } finally {
+    if (!retain) await unlink(marker).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') console.warn('BitChord: copy marker cleanup failed', error.code);
+    });
+  }
+}
+
+async function publishSong(temp: string, path: string, size: number) {
   try {
     // Atomic create-if-absent. A plain rename could overwrite another download.
     await link(temp, path);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOTSUP' && code !== 'EOPNOTSUPP' && code !== 'ENOSYS' && code !== 'EPERM') throw error;
-    if (pendingCopies.has(path)) throw Object.assign(new Error('Name in use'), { code: 'EEXIST' });
-    const copy = copyFile(temp, path, constants.COPYFILE_EXCL);
+    if (await songInfo(path) || pendingCopies.has(path)) {
+      throw Object.assign(new Error('Name in use'), { code: 'EEXIST' });
+    }
+    const copy = copySong(temp, path, size);
     pendingCopies.set(path, copy);
     try {
       await copy;
@@ -108,8 +162,10 @@ export async function saveDownload(name: unknown, extension: unknown, bytes: unk
   return stageDownload(dir, bytes, async (temp) => {
     for (let n = 1; ; n++) {
       const path = join(dir, n === 1 ? base + ext : `${base} (${n})${ext}`);
+      // An earlier process may have stopped between marker creation and copy.
+      if (await songInfo(markerPath(path))) continue;
       try {
-        await publishSong(temp, path);
+        await publishSong(temp, path, bytes.byteLength);
         return path;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -144,8 +200,8 @@ function isInside(parent: string, target: string, allowed: Set<string>): boolean
   return Boolean(
     rel &&
       !isAbsolute(rel) &&
-      !rel.startsWith('..') &&
-      !rel.includes(`..${sep}`) &&
+      rel !== '..' &&
+      !rel.startsWith(`..${sep}`) &&
       allowed.has(extname(target).toLowerCase()) &&
       existsSync(target),
   );
@@ -174,7 +230,10 @@ export function revealDownload(path: unknown): boolean {
 /** Whether [path] still points to an existing downloaded song inside `BitChord/songs`. */
 export function downloadExists(path: unknown): boolean {
   if (typeof path !== 'string') return false;
-  return isInside(songsDir(), normalize(path), AUDIO_EXTENSIONS);
+  const target = normalize(path);
+  if (!isInside(songsDir(), target, AUDIO_EXTENSIONS) || pendingCopies.has(target)) return false;
+  const info = lstatSync(target, { throwIfNoEntry: false });
+  return !!info?.isFile() && !incompleteCopy(target, info.size);
 }
 
 export interface ListedDownloadFile {
@@ -235,8 +294,9 @@ async function resolveLocalDirFile(
   if (typeof fileName !== 'string' || !fileName || basename(fileName) !== fileName) return null;
   const target = normalize(join(dir, fileName));
   if (!isInside(dir, target, allowedExtensions)) return null;
-  const info = await stat(target).catch(() => null);
+  const info = await lstat(target).catch(() => null);
   if (!info?.isFile()) return null;
+  if (allowedExtensions === AUDIO_EXTENSIONS && (pendingCopies.has(target) || incompleteCopy(target, info.size))) return null;
   const ext = extname(fileName).toLowerCase();
   return {
     path: target,
@@ -444,7 +504,7 @@ export async function findAnimatedArt(query: unknown): Promise<FoundAnimatedArt 
 
   if (typeof q.songPath === 'string' && q.songPath) {
     const target = normalize(q.songPath);
-    if (isInside(songsDir(), target, AUDIO_EXTENSIONS)) {
+    if (downloadExists(target)) {
       songStem = normMeta(basename(target, extname(target)));
       const direct = thumbs.find((t) => normMeta(t.stem) === songStem);
       if (direct) {
@@ -501,7 +561,7 @@ export async function readDownloadCover(fileName: unknown): Promise<EmbeddedCove
   if (typeof fileName !== 'string' || !fileName || basename(fileName) !== fileName) return null;
   const songs = songsDir();
   const target = normalize(join(songs, fileName));
-  if (!isInside(songs, target, AUDIO_EXTENSIONS)) return null;
+  if (!downloadExists(target)) return null;
   return readEmbeddedCover(target);
 }
 
@@ -525,8 +585,28 @@ export function listDownloads(): Promise<ListedDownloadFile[]> {
 
 async function audioNames(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true });
-  return entries.filter((entry) => entry.isFile() && AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase()))
-    .map((entry) => entry.name);
+  const markers = new Set(entries.filter(entry => entry.name.endsWith('.bc-part')).map(entry => entry.name));
+  const names = entries.filter(entry => entry.isFile() && AUDIO_EXTENSIONS.has(extname(entry.name).toLowerCase()))
+    .map(entry => entry.name);
+  if (!markers.size) return names;
+  const visible = await scanEntries(names, async name => {
+    if (!markers.has(markerName(name))) return name;
+    const path = join(dir, name);
+    await pendingCopies.get(path)?.catch(() => {});
+    // Only marked entries need extra I/O. Keep it off the main thread.
+    const marker = markerPath(path);
+    const record = await songInfo(marker);
+    if (!record?.isFile() || record.size > 32) return name;
+    const info = await songInfo(path);
+    if (!info) return null;
+    try {
+      return isShortCopy(await readFile(marker, 'utf8'), info.size) ? null : name;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return name;
+      throw error;
+    }
+  });
+  return visible.filter(name => name !== null);
 }
 
 async function songInfo(path: string) {
@@ -552,9 +632,8 @@ async function scanLibrary(): Promise<ListedDownloadFile[]> {
   const lyricNames = lyricEntries && new Set(lyricEntries.filter((e) => e.isFile()).map((e) => e.name));
   const foldedNames = lyricNames && new Set([...lyricNames].map((name) => name.toLowerCase()));
   const hasLyrics = async (name: string) => {
-    if (lyricNames?.has(name)) return true;
     if (foldedNames && !foldedNames.has(name.toLowerCase())) return false;
-    return stat(join(lyrics, name)).then((info) => info.isFile(), () => false);
+    return usableLyrics(join(lyrics, name));
   };
   const first = await scanSongs(songs, names, thumbs, thumbByStem, hasLyrics);
   if (first) return first;
@@ -611,16 +690,22 @@ async function scanSongs(
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs || a.fileName.localeCompare(b.fileName));
 }
 
+// Imported sidecars can bypass the size limit enforced by saveLyrics.
+async function usableLyrics(path: string): Promise<boolean> {
+  const info = await lstat(path).catch(() => null);
+  return !!info?.isFile() && info.size > 0 && info.size <= MAX_LYRICS_BYTES;
+}
+
 /** Reads sidecar lyrics (`.ttml` or `.lrc`) saved alongside a downloaded song in `BitChord/lyrics`. */
 export async function readLyrics(songPath: unknown): Promise<{ ext: 'ttml' | 'lrc'; content: string } | null> {
   if (typeof songPath !== 'string' || !songPath) return null;
   const target = normalize(songPath);
-  if (!isInside(songsDir(), target, AUDIO_EXTENSIONS)) return null;
+  if (!downloadExists(target)) return null;
   const stem = basename(target, extname(target));
   const lyrics = lyricsDir();
   for (const ext of ['ttml', 'lrc'] as const) {
     const sidecar = join(lyrics, `${stem}.${ext}`);
-    if (!existsSync(sidecar)) continue;
+    if (!(await usableLyrics(sidecar))) continue;
     const content = await readFile(sidecar, 'utf8').catch(() => '');
     if (content.trim()) return { ext, content };
   }
@@ -632,7 +717,7 @@ export async function deleteDownload(path: unknown): Promise<boolean> {
   if (typeof path !== 'string') return false;
   const target = normalize(path);
   const songs = songsDir();
-  if (!isInside(songs, target, AUDIO_EXTENSIONS)) return false;
+  if (!downloadExists(target)) return false;
   const deletedTags = await readMediaTags(target).catch(() => null);
   await unlink(target);
   // The audio removal already succeeded. A cleanup failure cannot undo it.

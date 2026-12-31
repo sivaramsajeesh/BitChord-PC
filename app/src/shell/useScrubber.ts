@@ -1,3 +1,4 @@
+import { requestPlaybackFrame } from '@/lib/playbackFrame';
 import { useEffect, useRef, useState } from 'react';
 import { getAudio as localAudio, getMixBeat, getPlayhead, isCrossfading, isRemote, usePlayer } from '@/state/player';
 import {
@@ -23,7 +24,7 @@ export interface UseScrubberOptions {
 }
 
 /**
- * A seek line drawn from the media clock each frame while playing, scaling the
+ * A seek line sampled from the media clock while playing, scaling the
  * fill bar directly and updating the time spans once per second: no React state
  * per frame. Shared by the LCD and the full-screen player.
  */
@@ -55,7 +56,7 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
     const audio = getAudio();
     const element = bar.current;
     if (!element || (!audio && !nowPlaying)) return;
-    let frame = 0;
+    let cancelDraw: (() => void) | undefined;
     let lastElapsed = '';
     let lastRemaining = '';
     let lastMixActive = false;
@@ -122,7 +123,12 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
         remaining.current.textContent = nextRemaining;
       }
       if (!pausedByHost && (audio || isRemote()) && (!paused || dragging !== null || mix.active || beat)) {
-        frame = requestAnimationFrame(draw);
+        if (dragging !== null || mix.active || beat) {
+          const frame = requestAnimationFrame(draw);
+          cancelDraw = () => cancelAnimationFrame(frame);
+        } else {
+          cancelDraw = requestPlaybackFrame(draw);
+        }
       }
     };
     draw();
@@ -148,17 +154,17 @@ export function useScrubber(pausedByHost = false, { hideTimestampsDuringMix = tr
     };
     if (pausedByHost || !audio) {
       return () => {
-        cancelAnimationFrame(frame);
+        cancelDraw?.();
         resetMixStyles();
       };
     }
     const onSeeked = () => {
-      cancelAnimationFrame(frame);
+      cancelDraw?.();
       draw();
     };
     audio.addEventListener('seeked', onSeeked);
     return () => {
-      cancelAnimationFrame(frame);
+      cancelDraw?.();
       audio.removeEventListener('seeked', onSeeked);
       resetMixStyles();
     };

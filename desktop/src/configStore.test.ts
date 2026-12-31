@@ -85,6 +85,69 @@ describe('configStore', () => {
     errSpy.mockRestore();
   });
 
+  it('retries pending settings and playback on quit when storage recovers', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { configSet, configFlush } = await import('./configStore');
+    const { playbackSet, playbackFlush } = await import('./playbackStore');
+    try {
+      writeFileSync(join(userDataDir, 'config'), 'blocked');
+      failMusicWrite = true;
+      configSet({ offline: true });
+      playbackSet({ track: { videoId: 'a' }, positionSec: 23 });
+      vi.advanceTimersByTime(10_000);
+      expect(errors).toHaveBeenCalledTimes(2);
+      failMusicWrite = false;
+      configFlush();
+      playbackFlush();
+      const dir = join(musicDir, 'BitChord', 'config');
+      expect(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))).toEqual({ offline: true });
+      expect(JSON.parse(readFileSync(join(dir, 'playback.json'), 'utf8')).positionSec).toBe(23);
+      failMusicWrite = true;
+      configFlush();
+      playbackFlush();
+      expect(errors).toHaveBeenCalledTimes(2);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('does not let unserializable settings throw from a timer or replace the last good file', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { configSet, configFlush } = await import('./configStore');
+    try {
+      configSet({ volume: 0.4 });
+      configFlush();
+      configSet({ volume: 1n });
+      expect(() => vi.advanceTimersByTime(300)).not.toThrow();
+      expect(errors).toHaveBeenCalledOnce();
+      const file = join(musicDir, 'BitChord', 'config', 'settings.json');
+      expect(JSON.parse(readFileSync(file, 'utf8')).volume).toBe(0.4);
+      configSet({ volume: 0.6 });
+      configFlush();
+      expect(JSON.parse(readFileSync(file, 'utf8')).volume).toBe(0.6);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it('keeps valid settings writable when another key contains a cycle', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { configSet, configFlush, configGet } = await import('./configStore');
+      const cyclic: Record<string, unknown> = {};
+      cyclic.self = cyclic;
+      configSet({ desktop: { closeToTray: false } });
+      configSet({ desktop: cyclic, offline: true });
+      configFlush();
+      const expected = { desktop: { closeToTray: false }, offline: true };
+      expect(configGet()).toEqual(expected);
+      const file = join(musicDir, 'BitChord', 'config', 'settings.json');
+      expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(expected);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it('prefers the newer config file when both primary and fallback exist', async () => {
     const primaryFile = join(musicDir, 'BitChord', 'config', 'settings.json');
     const fallbackFile = join(userDataDir, 'config', 'settings.json');

@@ -61,8 +61,17 @@ export function ModelsRow() {
   let action: { label: string; run: () => void } | null = null;
   if (downloading !== null) {
     detail = `Downloading models (${totalMb} MB)… ${Math.round(downloading * 100)}%. Songs crossfade normally until it finishes.`;
+  } else if (snapshot.failureKind === 'remove') {
+    detail = 'Couldn’t delete all models. Close any apps using the files and check folder permissions.';
+    action = { label: 'Retry deletion', run: () => void removeModels() };
   } else if (snapshot.failed && missingMb > 0) {
-    detail = 'Couldn’t download the models. Check your connection and retry.';
+    if (snapshot.failureKind === 'space') {
+      detail = 'Couldn’t save the models. Free up disk space and retry.';
+    } else if (snapshot.failureKind === 'storage') {
+      detail = 'Couldn’t save the models. Check folder permissions and close any apps using the files.';
+    } else {
+      detail = 'Couldn’t download the models. Check your connection and retry.';
+    }
     action = { label: 'Retry', run: () => void downloadAllModels() };
   } else if (missingMb === 0) {
     detail = `Downloaded, using ${presentMb} MB on this computer.`;

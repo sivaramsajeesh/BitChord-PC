@@ -101,6 +101,7 @@ interface FakeTray extends FakeEmitter {
   destroy: ReturnType<typeof vi.fn<() => void>>;
   isDestroyed: ReturnType<typeof vi.fn<() => boolean>>;
   setToolTip: ReturnType<typeof vi.fn>;
+  setContextMenu: ReturnType<typeof vi.fn>;
   getBounds: ReturnType<typeof vi.fn>;
   displayBalloon: ReturnType<typeof vi.fn>;
 }
@@ -120,6 +121,7 @@ async function flushMicrotasks(count = 6): Promise<void> {
 }
 
 interface HarnessOptions {
+  desktop?: string;
   platform?: NodeJS.Platform;
   trayThrows?: () => Error | null;
   onCreatePopup?: (index: number) => { loadFile?: () => Promise<void> } | void;
@@ -130,6 +132,7 @@ interface HarnessOptions {
 
 async function loadTrayHarness(options: HarnessOptions = {}) {
   vi.resetModules();
+  vi.stubEnv('XDG_CURRENT_DESKTOP', options.desktop ?? '');
 
   const originalPlatform = process.platform;
   if (options.platform) {
@@ -162,6 +165,7 @@ async function loadTrayHarness(options: HarnessOptions = {}) {
     });
     isDestroyed = vi.fn(() => this.destroyed);
     setToolTip = vi.fn();
+    setContextMenu = vi.fn();
     getBounds = vi.fn(() => ({ x: 1760, y: 1036, width: 24, height: 40 }));
     displayBalloon = vi.fn();
 
@@ -265,6 +269,7 @@ const cleanups: Array<() => void> = [];
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()?.();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -437,6 +442,25 @@ describe('tray pure helpers', () => {
 });
 
 describe('tray lifecycle, failure handling, and intentional hiding', () => {
+  it('lets the Hyprland tray host position the native menu and ignores disabled menu actions', async () => {
+    const win = createFakeWindow({ visible: true });
+    const h = await loadTrayHarness({ platform: 'linux', desktop: 'Hyprland:wlroots' });
+    cleanups.push(h.restorePlatform);
+    const update = await h.trayModule.setUpTray(() => win as unknown as Electron.BrowserWindow, vi.fn());
+    const icon = h.trays[0]!;
+    icon.emit('right-click');
+    expect(h.popups).toHaveLength(0);
+    const items = icon.setContextMenu.mock.calls[0]![0] as { label?: string; click(): void }[];
+    const open = items.find(item => item.label === 'Open BitChord')!;
+    items.find(item => item.label === 'Minimize to Tray')!.click();
+    expect(win.hide).toHaveBeenCalledOnce();
+    open.click();
+    expect(win.focus).toHaveBeenCalledOnce();
+    await update({ closeToTray: false });
+    open.click();
+    expect(win.focus).toHaveBeenCalledOnce();
+  });
+
   it('disables closeToTray, reveals hidden/minimized main window, and lets close proceed when Tray creation throws', async () => {
     const mainWin = createFakeWindow({ visible: false, minimized: true });
     const h = await loadTrayHarness({
@@ -655,6 +679,47 @@ describe('tray lifecycle, failure handling, and intentional hiding', () => {
     expect(warn).toHaveBeenCalled();
   });
 
+  it('lets the window close if the native tray icon has disappeared', async () => {
+    const mainWin = createFakeWindow({ visible: true });
+    const h = await loadTrayHarness({ platform: 'linux' });
+    cleanups.push(h.restorePlatform);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const update = await h.trayModule.setUpTray(() => mainWin as unknown as Electron.BrowserWindow, vi.fn());
+    h.trays[0]!.destroy();
+    const preventDefault = vi.fn();
+    h.trayModule.closeToTray(mainWin as unknown as Electron.BrowserWindow, { preventDefault } as unknown as Electron.Event);
+    expect(preventDefault).not.toHaveBeenCalled();
+    expect(mainWin.hide).not.toHaveBeenCalled();
+    expect(h.trays[0]!.destroy).toHaveBeenCalledOnce();
+    expect(h.trayModule.settingsNow().closeToTray).toBe(false);
+    await update({ closeToTray: true });
+    expect(h.trays).toHaveLength(2);
+  });
+
+  it('restores a hidden window when refreshing a native tray icon fails', async () => {
+    const mainWin = createFakeWindow({ visible: false });
+    const h = await loadTrayHarness({ platform: 'linux' });
+    cleanups.push(h.restorePlatform);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await h.trayModule.setUpTray(() => mainWin as unknown as Electron.BrowserWindow, vi.fn());
+    h.trays[0]!.setToolTip.mockImplementationOnce(() => { throw new Error('icon lost'); });
+    h.trayModule.updateTrayPlayback({ hasTrack: true, playing: true, title: 'Test' });
+    expect(mainWin.show).toHaveBeenCalledOnce();
+    expect(h.trayModule.settingsNow().closeToTray).toBe(false);
+  });
+
+  it('keeps the player reachable if tray disable finishes after the window hides', async () => {
+    const mainWin = createFakeWindow({ visible: false });
+    const h = await loadTrayHarness({ platform: 'linux' });
+    cleanups.push(h.restorePlatform);
+    const update = await h.trayModule.setUpTray(() => mainWin as unknown as Electron.BrowserWindow, vi.fn());
+    h.trays[0]!.destroy();
+    await update({ closeToTray: false });
+    expect(h.trays[0]!.destroy).toHaveBeenCalledOnce();
+    expect(mainWin.isVisible()).toBe(true);
+    expect(mainWin.focus).not.toHaveBeenCalled();
+  });
+
   it('hides on close when tray is active, restores on tray click, and does not reopen on background playback updates', async () => {
     const mainWin = createFakeWindow({ visible: true });
     const h = await loadTrayHarness({
@@ -796,6 +861,44 @@ describe('tray lifecycle, failure handling, and intentional hiding', () => {
 
     expect(unhandled).not.toHaveBeenCalled();
     expect(h.trays[0]!.displayBalloon).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('disables tray and reveals hidden main window if active tray popup renderer crashes', async () => {
+    const mainWin = createFakeWindow({ visible: false });
+    const h = await loadTrayHarness({ platform: 'linux' });
+    cleanups.push(h.restorePlatform);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await h.trayModule.setUpTray(() => mainWin as unknown as Electron.BrowserWindow, vi.fn());
+    const popup = h.popups[0]!;
+    popup.webContents.emit('did-finish-load');
+    popup.webContents.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
+
+    expect(h.trayModule.settingsNow().closeToTray).toBe(false);
+    expect(popup.destroy).toHaveBeenCalledTimes(1);
+    expect(h.trays[0]!.destroy).toHaveBeenCalledTimes(1);
+    expect(mainWin.show).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('disables tray and reveals hidden main window on main-frame popup did-fail-load', async () => {
+    const mainWin = createFakeWindow({ visible: false });
+    const h = await loadTrayHarness({ platform: 'linux' });
+    cleanups.push(h.restorePlatform);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await h.trayModule.setUpTray(() => mainWin as unknown as Electron.BrowserWindow, vi.fn());
+    const popup = h.popups[0]!;
+    // Subframe or ERR_ABORTED (-3) must not disable the tray.
+    popup.webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'file:///tray.html', true);
+    popup.webContents.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', 'file:///sub', false);
+    expect(h.trayModule.settingsNow().closeToTray).toBe(true);
+
+    popup.webContents.emit('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', 'file:///tray.html', true);
+    expect(h.trayModule.settingsNow().closeToTray).toBe(false);
+    expect(popup.destroy).toHaveBeenCalledTimes(1);
+    expect(mainWin.show).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalled();
   });
 });

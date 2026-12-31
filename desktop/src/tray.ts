@@ -446,6 +446,7 @@ function ensureTrayPopup(): BrowserWindow {
   const popup = new BrowserWindow({
     width: TRAY_POPUP_WIDTH,
     height: popupHeight,
+    title: `${currentAppIdentity().windowTitle} Tray`,
     show: false,
     frame: false,
     transparent: true,
@@ -470,6 +471,17 @@ function ensureTrayPopup(): BrowserWindow {
     if (trayPopup !== popup || popup.isDestroyed() || quitting) return;
     trayPopupReady = true;
     pushPopupState();
+  });
+  popup.webContents.on(
+    'did-fail-load',
+    (_event: Electron.Event, errorCode: number, errorDescription: string, _validatedURL: string, isMainFrame: boolean) => {
+      if (!isMainFrame || errorCode === -3 || trayPopup !== popup || popup.isDestroyed() || quitting) return;
+      disableTray(new Error(errorDescription || `Tray popup failed to load (${errorCode})`));
+    },
+  );
+  popup.webContents.on('render-process-gone', (_event: Electron.Event, details: Electron.RenderProcessGoneDetails) => {
+    if (trayPopup !== popup || popup.isDestroyed() || quitting) return;
+    disableTray(new Error(`Tray popup renderer exited (${details.reason})`));
   });
   popup.on('blur', () => {
     if (trayPopup === popup && !popup.isDestroyed() && Date.now() - lastShownAt > 140) popup.hide();
@@ -498,6 +510,7 @@ function ensureTrayPopup(): BrowserWindow {
 
 function toggleTrayPopup(): void {
   const popup = ensureTrayPopup();
+  if (popup.isDestroyed()) return;
   if (popup.isVisible()) {
     popup.hide();
     return;
@@ -509,9 +522,40 @@ function toggleTrayPopup(): void {
   popup.focus();
 }
 
+// Hyprland can tile a frameless popup as a full application window.
+// Export the menu to its StatusNotifier host so the shell owns placement.
+const useHostMenu = process.platform === 'linux' &&
+  process.env.XDG_CURRENT_DESKTOP?.toLowerCase().split(':').includes('hyprland');
+
 function refreshTrayMenu(): void {
-  if (!tray) return;
-  tray.setToolTip(formatTrayTooltip(playbackState));
+  if (quitting || !tray) return;
+  try {
+    applyTrayMenu(tray);
+  } catch (error) {
+    disableTray(error);
+  }
+}
+
+function applyTrayMenu(icon: Tray): void {
+  if (icon.isDestroyed()) throw new Error('Tray icon was destroyed');
+  icon.setToolTip(formatTrayTooltip(playbackState));
+  if (useHostMenu) {
+    const active = () => !quitting && tray === icon;
+    const items = buildTrayMenuTemplate(playbackState, {
+      windowVisible: isWindowVisible(trayWindowGetter?.() ?? null),
+      onAction: action => { if (active()) sendTrayAction(action); },
+      onShow: () => {
+        if (active() && trayWindowCreator) showWindow(trayWindowGetter?.() ?? null, trayWindowCreator);
+      },
+      onHide: () => {
+        const win = trayWindowGetter?.();
+        if (active() && win && !win.isDestroyed()) win.hide();
+      },
+      onQuit: () => { if (active()) app.quit(); },
+    });
+    icon.setContextMenu(Menu.buildFromTemplate(items));
+    return;
+  }
   pushPopupState();
 }
 
@@ -520,11 +564,11 @@ function buildTray(getWindow: () => BrowserWindow | null, create: () => void): T
   trayWindowCreator = create;
   const icon = new Tray(trayImage());
   tray = icon;
-  refreshTrayMenu();
-  ensureTrayPopup();
+  applyTrayMenu(icon);
+  if (!useHostMenu) ensureTrayPopup();
 
   // Left click restores BitChord on Windows/Linux (or toggles the glass menu on macOS);
-  // right click always opens the custom BitChord glass tray menu.
+  // Hyprland handles right clicks through the exported menu.
   icon.on('click', () => {
     if (quitting || tray !== icon) return;
     if (process.platform === 'darwin') {
@@ -534,7 +578,7 @@ function buildTray(getWindow: () => BrowserWindow | null, create: () => void): T
     if (trayPopup && !trayPopup.isDestroyed() && trayPopup.isVisible()) trayPopup.hide();
     showWindow(getWindow(), create);
   });
-  icon.on('right-click', () => {
+  if (!useHostMenu) icon.on('right-click', () => {
     if (!quitting && tray === icon) toggleTrayPopup();
   });
   return icon;
@@ -551,10 +595,15 @@ function destroyTrayPopup(): void {
 function disableTray(error: unknown): void {
   console.warn('BitChord: tray unavailable, closing will exit the window', error);
   current = { ...current, closeToTray: false };
-  tray?.destroy();
+  detachTray('Tray unavailable');
+}
+
+function detachTray(reason: string): void {
+  const icon = tray;
   tray = null;
+  if (icon && !icon.isDestroyed()) icon.destroy();
   destroyTrayPopup();
-  clearPendingTrayRpc('Tray unavailable');
+  clearPendingTrayRpc(reason);
   if (quitting) return;
   const win = trayWindowGetter?.();
   if (win && !win.isDestroyed()) {
@@ -575,10 +624,7 @@ function syncTray(getWindow: () => BrowserWindow | null, create: () => void): vo
     }
   }
   if (!current.closeToTray && tray) {
-    tray.destroy();
-    tray = null;
-    destroyTrayPopup();
-    clearPendingTrayRpc('Tray disabled');
+    detachTray('Tray disabled');
   }
 }
 
@@ -634,9 +680,15 @@ export async function setUpTray(
  */
 export function closeToTray(window: BrowserWindow, event: Electron.Event): void {
   if (quitting || !current.closeToTray || !tray) return;
+  if (tray.isDestroyed()) {
+    disableTray(new Error('Tray icon was destroyed'));
+    return;
+  }
   event.preventDefault();
-  window.hide();
   const activeTray = tray;
+  window.hide();
+  // A synchronous hide listener can disable a failed icon.
+  if (tray !== activeTray) return;
   void (async () => {
     try {
       const seen = (await settingsStore().get('trayHintShown')).trayHintShown === true;

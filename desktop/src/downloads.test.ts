@@ -1,4 +1,4 @@
-import { writeFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { symlinkSync, truncateSync, writeFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { copyFile, link, open, readdir, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -85,6 +85,44 @@ describe('desktop downloads storage', () => {
     expect(downloadExists(songPath)).toBe(false);
     expect(() => readFileSync(sidecarPath!, 'utf8')).toThrow();
     expect(() => readFileSync(motionPath!)).toThrow();
+  });
+
+  it('plays indexed titles starting with ellipses while rejecting parent paths', async () => {
+    const path = await saveDownload('...And More', 'mp3', Uint8Array.of(1, 2, 3));
+    expect((await listDownloads()).map(song => song.path)).toContain(path);
+    expect(downloadExists(path)).toBe(true);
+    const response = await handleLocalAudioRequest(new Request('bitchord-local://track/...And%20More.mp3'));
+    expect(response.status).toBe(200);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(Uint8Array.of(1, 2, 3));
+    const outside = join(musicRoot, 'BitChord', 'outside.mp3');
+    writeFileSync(outside, 'unmanaged');
+    expect(downloadExists(outside)).toBe(false);
+    expect(await deleteDownload(outside)).toBe(false);
+    expect(readFileSync(outside, 'utf8')).toBe('unmanaged');
+    expect(await deleteDownload(path)).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')('ignores linked media and lyrics consistently with the scanner', async () => {
+    const root = ensureAppFolders();
+    const track = await saveDownload('Real', 'mp3', Uint8Array.of(1));
+    const external = join(musicRoot, 'external.txt');
+    writeFileSync(external, 'external');
+    symlinkSync(external, join(root, 'songs', 'Linked.mp3'));
+    symlinkSync(external, join(root, 'thumbnails', 'Linked.mp4'));
+    symlinkSync(external, join(root, 'lyrics', 'Real.ttml'));
+    expect((await listDownloads()).map(song => song.fileName)).toEqual(['Real.mp3']);
+    expect((await handleLocalAudioRequest(new Request('bitchord-local://track/Linked.mp3'))).status).toBe(404);
+    expect((await handleLocalThumbRequest(new Request('bitchord-thumb://track/Linked.mp4'))).status).toBe(404);
+    expect(await readLyrics(track)).toBeNull();
+  });
+
+  it('skips oversized imported lyrics and reads the next supported sidecar', async () => {
+    const song = await saveDownload('Large', 'mp3', Uint8Array.of(1));
+    const file = await saveLyrics('Large', 'ttml', 'large');
+    truncateSync(file!, 8 * 1024 * 1024 + 1);
+    await saveLyrics('Large', 'lrc', 'fallback');
+    expect((await listDownloads())[0]?.lyricsExt).toBe('lrc');
+    expect((await readLyrics(song))?.ext).toBe('lrc');
   });
 
   it('extracts embedded tags, duration, and cover artwork from downloaded FLAC files', async () => {
@@ -314,6 +352,63 @@ describe('download publication', () => {
     } finally {
       vi.mocked(link).mockReset();
     }
+  });
+
+  it('keeps interrupted fallback copies out of scans and playback after the in-memory reservation ends', async () => {
+    const dir = join(ensureAppFolders(), 'songs');
+    const path = join(dir, 'Partial.mp3');
+    await saveDownload('Good', 'mp3', Uint8Array.of(7));
+    vi.mocked(link).mockRejectedValueOnce(ioError('ENOTSUP'));
+    vi.mocked(copyFile).mockImplementationOnce(async () => {
+      writeFileSync(path, Uint8Array.of(1));
+      throw ioError('ENOSPC');
+    });
+    await expect(saveDownload('Partial', 'mp3', Uint8Array.of(1, 2))).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect((await listDownloads()).map(file => file.fileName)).toEqual(['Good.mp3']);
+    expect(downloadExists(path)).toBe(false);
+    expect((await handleLocalAudioRequest(new Request('bitchord-local://track/Partial.mp3'))).status).toBe(404);
+    expect(await saveDownload('Partial', 'mp3', Uint8Array.of(3, 4))).toBe(join(dir, 'Partial (2).mp3'));
+    expect([...readFileSync(path)]).toEqual([1]);
+    expect(await listDownloads()).toHaveLength(2);
+  });
+
+  it('respects an abandoned marker even when hard links become available again', async () => {
+    const dir = join(ensureAppFolders(), 'songs');
+    const marker = join(dir, '.Reserved.mp3.bc-part');
+    writeFileSync(marker, 'BitChord:200');
+    const path = await saveDownload('Reserved', 'mp3', Uint8Array.of(1));
+    expect(path).toBe(join(dir, 'Reserved (2).mp3'));
+    expect(await listDownloads()).toMatchObject([{ path }]);
+    expect(readFileSync(marker, 'utf8')).toBe('BitChord:200');
+  });
+
+  it('rejects a short fallback copy even if the filesystem reported success', async () => {
+    const path = join(ensureAppFolders(), 'songs', 'Short.mp3');
+    vi.mocked(link).mockRejectedValueOnce(ioError('EPERM'));
+    vi.mocked(copyFile).mockImplementationOnce(async () => { writeFileSync(path, 'a'); });
+    await expect(saveDownload('Short', 'mp3', Uint8Array.of(1, 2))).rejects.toThrow('Incomplete download copy');
+    expect(await deleteDownload(path)).toBe(false);
+    expect(await listDownloads()).toEqual([]);
+  });
+
+  it('recognizes completed copies after interruption before marker cleanup', async () => {
+    const dir = join(ensureAppFolders(), 'songs');
+    const path = join(dir, 'Complete.mp3');
+    writeFileSync(join(dir, '.Complete.mp3.bc-part'), 'BitChord:2');
+    writeFileSync(path, Uint8Array.of(1, 2));
+    expect(await listDownloads()).toMatchObject([{ path }]);
+    expect(downloadExists(path)).toBe(true);
+  });
+
+  it('does not expose staged bytes when flushing to storage fails', async () => {
+    const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    vi.mocked(open).mockImplementationOnce(async (path, flags) => {
+      const file = await fs.open(path, flags);
+      vi.spyOn(file, 'sync').mockRejectedValueOnce(ioError('EIO'));
+      return file;
+    });
+    await expect(saveDownload('Flush', 'mp3', Uint8Array.of(1))).rejects.toMatchObject({ code: 'EIO' });
+    expect(await readdir(join(ensureAppFolders(), 'songs'))).toEqual([]);
   });
 
   it('keeps exclusive naming on volumes without hard links', async () => {

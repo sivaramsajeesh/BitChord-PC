@@ -81,16 +81,25 @@ export function readConfigJson(fileName: string): unknown {
  * `userData/config/[fileName]` when the Music folder is blocked (e.g. Windows
  * Controlled Folder Access). Logs instead of throwing into timer callbacks.
  */
-export function writeConfigJson(fileName: string, data: unknown): void {
-  const payload = JSON.stringify(data, null, 2);
+export function writeConfigJson(fileName: string, data: unknown): boolean {
+  let payload: string;
+  let paths: string[];
+  try {
+    payload = JSON.stringify(data, null, 2);
+    paths = configPaths(fileName);
+  } catch {
+    console.error(`BitChord: failed preparing ${fileName} for storage`);
+    return false;
+  }
   let lastError: unknown;
-  for (const file of configPaths(fileName)) {
+  for (const file of paths) {
     try {
       writeFileAtomic(file, payload);
-      return;
+      return true;
     } catch (error) {
       lastError = error;
     }
   }
   console.error(`BitChord: failed saving ${fileName}`, lastError);
+  return false;
 }

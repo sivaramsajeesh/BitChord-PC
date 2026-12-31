@@ -1,8 +1,7 @@
 import { app, ipcMain, net, type BrowserWindow } from 'electron';
 import { createHash } from 'node:crypto';
-import { once } from 'node:events';
-import { createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
+import { createReadStream, lstatSync, unlinkSync } from 'node:fs';
+import { mkdir, open, rename, rm, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 
@@ -43,12 +42,14 @@ const SOURCES = [
 ];
 
 const PROGRESS_INTERVAL_MS = 250;
+const MODEL_IDLE_MS = 45_000;
 
 export interface ModelsSnapshot {
   files: { file: string; bytes: number; present: boolean }[];
   /** What is being fetched now, 0–1 over everything asked for; null when nothing is. */
   downloading: number | null;
   /** Why the last fetch failed, until the next one starts. */
+  failureKind?: 'remove' | 'storage' | 'space';
   failed: string | null;
 }
 
@@ -56,63 +57,162 @@ type FromPage = (event: { sender: Electron.WebContents; senderFrame?: Electron.W
 
 let push: (snapshot: ModelsSnapshot) => void = () => {};
 let downloading: number | null = null;
-let failed: string | null = null;
+let failure: Pick<ModelsSnapshot, 'failed' | 'failureKind'> = { failed: null };
+
+function recordDownloadError(error: unknown): void {
+  const code = (error as NodeJS.ErrnoException)?.code ?? '';
+  const failed = error instanceof Error ? error.message : 'Download failed';
+  if (code === 'ENOSPC' || code === 'EDQUOT') {
+    failure = { failed, failureKind: 'space' };
+  } else if (['EACCES', 'EPERM', 'EROFS', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EBUSY', 'EIO'].includes(code)) {
+    failure = { failed, failureKind: 'storage' };
+  } else {
+    failure = { failed };
+  }
+}
 /** The fetch under way, which a later ask joins. */
-let running: Promise<boolean> | null = null;
+let running: Promise<void> | null = null;
+let removing: Promise<void> | null = null;
 let queued = new Set<string>();
 
 function modelsDir(): string {
   return join(app.getPath('userData'), 'models');
 }
 
-function isPresent(model: ModelFile): boolean {
+// Never follow a cache directory link into a different profile. A download
+// may outlive the directory it started in, so recheck before committing or cleaning up.
+function cacheIdentity(): string | undefined {
+  const dir = modelsDir();
+  const info = lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  if (!info) return;
+  if (!info.isDirectory()) throw Object.assign(new Error('Invalid model directory'), { code: 'ENOTDIR' });
+  return `${dir}:${info.dev}:${info.ino}`;
+}
+
+// Progress events are frequent. Hash each installed file asynchronously and
+// reuse the result only while the file identity and change timestamps match.
+const verified = new Map<string, string>();
+
+function fingerprint(model: ModelFile): string | undefined {
   const path = join(modelsDir(), model.file);
   try {
-    return existsSync(path) && statSync(path).size === model.bytes;
+    if (!cacheIdentity()) return;
+    const info = lstatSync(path, { bigint: true });
+    if (!info.isFile() || info.size !== BigInt(model.bytes)) return;
+    return [path, info.dev, info.ino, info.ctimeNs, info.mtimeNs, model.sha256].join(':');
+  } catch {
+    return;
+  }
+}
+
+function isPresent(model: ModelFile): boolean {
+  const key = fingerprint(model);
+  return !!key && verified.get(model.file) === key;
+}
+
+async function verifyCached(model: ModelFile): Promise<boolean> {
+  const key = fingerprint(model);
+  if (!key) return false;
+  if (verified.get(model.file) === key) return true;
+  try {
+    const hash = createHash('sha256');
+    const stream = createReadStream(join(modelsDir(), model.file), { end: model.bytes - 1 });
+    for await (const chunk of stream) hash.update(chunk);
+    if (hash.digest('hex') !== model.sha256 || fingerprint(model) !== key) return false;
+    verified.set(model.file, key);
+    return true;
   } catch {
     return false;
   }
+}
+
+async function checkedSnapshot(): Promise<ModelsSnapshot> {
+  await Promise.all(MODELS.map(verifyCached));
+  return snapshot();
 }
 
 function snapshot(): ModelsSnapshot {
   return {
     files: MODELS.map((m) => ({ file: m.file, bytes: m.bytes, present: isPresent(m) })),
     downloading,
-    failed,
+    ...failure,
   };
 }
 
 const changed = () => push(snapshot());
 
+async function writeModel(url: string, model: ModelFile, out: FileHandle, onBytes: (n: number) => void) {
+  let written = 0;
+  // Bound each network wait separately. Slow transfers can still make progress,
+  // and time spent writing a chunk to disk does not count against the mirror.
+  const controller = new AbortController();
+  async function receive<T>(read: () => Promise<T>): Promise<T> {
+    const timer = setTimeout(() => controller.abort(), MODEL_IDLE_MS);
+    try {
+      return await read();
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('Model download timed out');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  const response = await receive(() => net.fetch(url, { cache: 'no-store', signal: controller.signal }));
+  if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`HTTP ${response.status}`);
+  }
+  const hash = createHash('sha256');
+  const reader = response.body.getReader();
+  try {
+    for (;;) {
+      const { done, value } = await receive(() => reader.read());
+      if (done) break;
+      if (written + value.byteLength > model.bytes) throw new Error('the download exceeded its expected size');
+      await out.writeFile(value);
+      hash.update(value);
+      written += value.byteLength;
+      onBytes(value.byteLength);
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  if (written !== model.bytes || hash.digest('hex') !== model.sha256) throw new Error('the download did not match');
+}
+
 async function fetchOne(model: ModelFile, onBytes: (n: number) => void): Promise<void> {
   const target = join(modelsDir(), model.file);
   const partial = `${target}.part`;
+  const identity = cacheIdentity();
+  const checkDirectory = () => {
+    if (!identity || cacheIdentity() !== identity) {
+      throw Object.assign(new Error('Model directory changed'), { code: 'ENOTDIR' });
+    }
+  };
   let lastError: unknown = null;
   for (const source of SOURCES) {
-    const out = createWriteStream(partial);
     let written = 0;
+    let ownsPartial = false;
     try {
-      const response = await net.fetch(`${source}${model.file}`, { cache: 'no-store' });
-      if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-      const hash = createHash('sha256');
-      const reader = response.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        hash.update(value);
-        written += value.byteLength;
-        onBytes(value.byteLength);
-        if (!out.write(value)) await once(out, 'drain');
+      checkDirectory();
+      const out = await open(partial, 'wx');
+      ownsPartial = true;
+      try {
+        await writeModel(`${source}${model.file}`, model, out, (bytes) => {
+          written += bytes;
+          onBytes(bytes);
+        });
+      } finally {
+        await out.close();
       }
-      await new Promise<void>((resolve, reject) => out.end((error?: Error | null) => (error ? reject(error) : resolve())));
-      if (written !== model.bytes || hash.digest('hex') !== model.sha256) throw new Error('the download did not match');
-      await rm(target, { force: true });
+      checkDirectory();
       await rename(partial, target);
+      if (!(await verifyCached(model))) throw new Error('Could not verify the installed model');
       return;
     } catch (error) {
-      out.destroy();
       onBytes(-written);
-      await rm(partial, { force: true }).catch(() => {});
+      checkDirectory();
+      if (ownsPartial) await rm(partial, { force: true }).catch(() => {});
       lastError = error;
     }
   }
@@ -121,60 +221,80 @@ async function fetchOne(model: ModelFile, onBytes: (n: number) => void): Promise
 
 /** Fetches whichever of [files] are missing; true once all of them are on disk. */
 function download(files: string[]): Promise<boolean> {
+  // A cache hit during deletion could otherwise report success just before unlink.
+  if (removing) return removing.then(() => download(files));
+  const ready = () => files.every((f) => MODELS.some((m) => m.file === f && isPresent(m)));
   for (const f of files) if (MODELS.some((m) => m.file === f)) queued.add(f);
-  if (running) return running.then(() => files.every((f) => MODELS.some((m) => m.file === f && isPresent(m))));
+  if (running) return running.then(ready);
   running = (async () => {
-    mkdirSync(modelsDir(), { recursive: true });
-    failed = null;
-    let ok = true;
-    while (queued.size > 0) {
-      const wanted = MODELS.filter((m) => queued.has(m.file) && !isPresent(m));
-      queued = new Set();
-      if (wanted.length === 0) break;
-      const total = wanted.reduce((sum, m) => sum + m.bytes, 0);
-      let done = 0;
-      let lastReport = 0;
-      downloading = 0;
-      changed();
-      for (const model of wanted) {
-        try {
-          await fetchOne(model, (n) => {
-            done += n;
-            const now = Date.now();
-            if (now - lastReport >= PROGRESS_INTERVAL_MS) {
-              lastReport = now;
-              downloading = Math.min(1, Math.max(0, done / total));
-              changed();
-            }
-          });
-        } catch (error) {
-          ok = false;
-          failed = error instanceof Error ? error.message : 'Download failed';
-          console.warn('[models] could not fetch', model.file, error);
+    failure = { failed: null };
+    try {
+      // Yield before even a cache hit can finish and clear the shared promise.
+      await mkdir(modelsDir(), { recursive: true });
+      while (queued.size > 0) {
+        await Promise.all(MODELS.map(verifyCached));
+        const wanted = MODELS.filter((m) => queued.has(m.file) && !isPresent(m));
+        queued = new Set();
+        if (wanted.length === 0) break;
+        const total = wanted.reduce((sum, m) => sum + m.bytes, 0);
+        let done = 0;
+        let lastReport = 0;
+        downloading = 0;
+        changed();
+        for (const model of wanted) {
+          try {
+            await fetchOne(model, (n) => {
+              done += n;
+              const now = Date.now();
+              if (now - lastReport >= PROGRESS_INTERVAL_MS) {
+                lastReport = now;
+                downloading = Math.min(1, Math.max(0, done / total));
+                changed();
+              }
+            });
+          } catch (error) {
+            recordDownloadError(error);
+            console.warn('[models] could not fetch', model.file, error);
+          }
         }
       }
+    } catch (error) {
+      queued.clear();
+      recordDownloadError(error);
+    } finally {
+      downloading = null;
+      running = null;
+      changed();
     }
-    downloading = null;
-    running = null;
-    changed();
-    return ok;
   })();
-  return running.then(() => files.every((f) => MODELS.some((m) => m.file === f && isPresent(m))));
+  return running.then(ready);
 }
 
 async function removeAll(): Promise<void> {
   await running?.catch(() => {});
-  for (const m of MODELS) await rm(join(modelsDir(), m.file), { force: true }).catch(() => {});
-  failed = null;
+  failure = { failed: null };
+  for (const m of MODELS) {
+    try {
+      if (cacheIdentity()) await rm(join(modelsDir(), m.file), { force: true });
+    } catch {
+      failure = { failed: 'Could not remove all models', failureKind: 'remove' };
+    }
+  }
   changed();
 }
 
 /** bitchord-model://local/<file>: a model on disk, for the page and its workers. */
-export function handleModelRequest(request: Request): Response {
-  const name = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, ''));
-  const model = MODELS.find((m) => m.file === name);
+export async function handleModelRequest(request: Request): Promise<Response> {
   const cors = { 'Access-Control-Allow-Origin': '*', 'Cross-Origin-Resource-Policy': 'cross-origin' };
-  if (!model || !isPresent(model)) return new Response('not downloaded', { status: 404, headers: cors });
+  const missing = () => new Response('not downloaded', { status: 404, headers: cors });
+  let name: string;
+  try {
+    name = decodeURIComponent(new URL(request.url).pathname.replace(/^\/+/, ''));
+  } catch {
+    return missing();
+  }
+  const model = MODELS.find((m) => m.file === name);
+  if (!model || !(await verifyCached(model))) return missing();
   const body = Readable.toWeb(createReadStream(join(modelsDir(), model.file))) as ReadableStream;
   return new Response(body, {
     status: 200,
@@ -202,12 +322,14 @@ export function serveModels(window: () => BrowserWindow | null, fromPage: FromPa
     const contents = window()?.webContents;
     if (contents && !contents.isDestroyed()) contents.send('bitchord-models:event', value);
   };
-  ipcMain.handle('bitchord-models:snapshot', (event) => (fromPage(event) ? snapshot() : null));
+  ipcMain.handle('bitchord-models:snapshot', (event) => (fromPage(event) ? checkedSnapshot() : null));
   ipcMain.handle('bitchord-models:download', (event, files: unknown) =>
     fromPage(event) && Array.isArray(files) ? download(files.filter((f): f is string => typeof f === 'string')) : false,
   );
   ipcMain.handle('bitchord-models:remove', async (event) => {
-    if (fromPage(event)) await removeAll();
+    if (!fromPage(event)) return null;
+    removing ??= removeAll().finally(() => { removing = null; });
+    await removing;
     return snapshot();
   });
 }

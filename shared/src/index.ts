@@ -13,3 +13,4 @@ export interface ImportablePreferences {
   preferSyllables?: boolean;
   offsetMs?: number;
 }
+export * from './downloadQueue';

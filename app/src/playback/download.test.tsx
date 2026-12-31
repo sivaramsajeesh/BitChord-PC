@@ -883,6 +883,70 @@ describe('library metadata reconciliation', () => {
     artist: 'Corrected', album: 'Edited', title: 'Song', durationSec: 5,
   };
 
+  function interceptWrites() {
+    const storage = localStorage;
+    const write = vi.fn(storage.setItem.bind(storage));
+    vi.stubGlobal('localStorage', {
+      getItem: storage.getItem.bind(storage),
+      removeItem: storage.removeItem.bind(storage),
+      setItem: write,
+    });
+    return write;
+  }
+
+  it('does not retain stale metadata if storage fills up during a refresh', async () => {
+    const key = 'bitchord:downloaded-meta';
+    localStorage.setItem(key, JSON.stringify({ stale: { track } }));
+    const write = localStorage.setItem.bind(localStorage);
+    const spy = interceptWrites().mockImplementation((name, value) => {
+      if (name === key) throw new DOMException('Full', 'QuotaExceededError');
+      write(name, value);
+    });
+    mockDesktopList.mockResolvedValueOnce([file]).mockResolvedValueOnce([file]);
+    await syncDownloadsWithDisk();
+    expect(useDownloads.getState().meta['disk:Song.mp3']?.track.title).toBe('Song');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(JSON.parse(localStorage.getItem('bitchord:downloaded-tracks')!)).toEqual({ 'disk:Song.mp3': file.path });
+    spy.mockImplementation(write);
+    await syncDownloadsWithDisk();
+    expect(JSON.parse(localStorage.getItem(key)!)['disk:Song.mp3'].track.title).toBe('Song');
+  });
+
+  it('reclaims tag cache space and retries a full path index once', async () => {
+    const key = 'bitchord:downloaded-meta';
+    localStorage.setItem(key, '{"old":{}}');
+    const write = interceptWrites().mockImplementationOnce(() => {
+      throw new DOMException('Full', 'QuotaExceededError');
+    });
+    mockDesktopList.mockResolvedValueOnce([file]);
+    await syncDownloadsWithDisk();
+    expect(write).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(localStorage.getItem('bitchord:downloaded-tracks')!)).toEqual({ 'disk:Song.mp3': file.path });
+    expect(JSON.parse(localStorage.getItem(key)!)['disk:Song.mp3'].track.title).toBe('Song');
+  });
+
+  it('keeps the last disk index together if the path write is denied', async () => {
+    localStorage.setItem('bitchord:downloaded-tracks', '{"old":"old.mp3"}');
+    localStorage.setItem('bitchord:downloaded-meta', '{"old":{}}');
+    interceptWrites().mockImplementationOnce(() => {
+      throw new DOMException('Denied', 'SecurityError');
+    });
+    mockDesktopList.mockResolvedValueOnce([file]);
+    await syncDownloadsWithDisk();
+    expect(useDownloads.getState().downloaded['disk:Song.mp3']).toBe(file.path);
+    expect(localStorage.getItem('bitchord:downloaded-meta')).toBe('{"old":{}}');
+    expect(localStorage.getItem('bitchord:downloaded-tracks')).toBe('{"old":"old.mp3"}');
+  });
+
+  it('keeps download preferences usable when storage is unavailable', () => {
+    interceptWrites().mockImplementationOnce(() => {
+      throw new DOMException('Denied', 'SecurityError');
+    });
+    setDownloadSettings({ downloadLyrics: false });
+    expect(useDownloadSettings.getState().downloadLyrics).toBe(false);
+    expect(mockToast).toHaveBeenCalledWith(expect.stringContaining('session'));
+  });
+
   it('refreshes edited disk artist tags without retaining unrelated IDs', async () => {
     const id = 'disk:Song.mp3';
     useDownloads.setState({

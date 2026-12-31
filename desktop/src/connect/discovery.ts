@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import dgram from 'node:dgram';
 import os from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { CONNECT_SERVICE } from '@bitchord/shared/connect';
 
 /**
@@ -62,7 +63,9 @@ export async function browse(waitMs = 1500, port = MDNS_PORT): Promise<Found[]> 
 function askUnicast(address: string, port: number, query: Buffer, waitMs: number, collect: Collect): Promise<void> {
   return new Promise((resolve) => {
     const socket = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    let retry: ReturnType<typeof setTimeout> | undefined;
     const done = () => {
+      clearTimeout(retry);
       try {
         socket.close();
       } catch {
@@ -81,7 +84,13 @@ function askUnicast(address: string, port: number, query: Buffer, waitMs: number
         socket.setMulticastTTL(255);
         socket.send(query, port, MDNS_GROUP);
         // Twice: the first packet on a link that just came up is often lost.
-        setTimeout(() => socket.send(query, port, MDNS_GROUP), 300);
+        if (waitMs > 300) retry = setTimeout(() => {
+          try {
+            socket.send(query, port, MDNS_GROUP);
+          } catch {
+            done();
+          }
+        }, 300);
       } catch {
         return done();
       }
@@ -159,7 +168,7 @@ function askMulticast(port: number, query: Buffer, waitMs: number, collect: Coll
       try {
         socket.setMulticastTTL(255);
         send();
-        setTimeout(send, 300);
+        if (waitMs > 300) setTimeout(() => { if (!settled) send(); }, 300);
       } catch {
         return done();
       }
@@ -187,6 +196,10 @@ export const networkSignature = () => ipv4Interfaces().sort().join(',');
 export async function gateways(): Promise<string[]> {
   const read = await routeTable().catch(() => '');
   const out = new Set<string>();
+  if (process.platform === 'linux') {
+    const routes = await readFile('/proc/net/route', 'utf8').catch(() => '');
+    for (const gateway of linuxGateways(routes)) out.add(gateway);
+  }
   for (const match of read.matchAll(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/g)) {
     const ip = match[1]!;
     if (isGatewayCandidate(ip, read)) out.add(ip);
@@ -198,6 +211,20 @@ export async function gateways(): Promise<string[]> {
   // Not this computer itself.
   for (const own of ipv4Interfaces()) out.delete(own);
   return [...out].filter((ip) => !ip.startsWith('0.') && !ip.startsWith('255.') && !ip.startsWith('127.'));
+}
+
+// Linux desktops launched without /usr/sbin in PATH may not find the ip command.
+export function linuxGateways(table: string, endian = os.endianness()): string[] {
+  const result = new Set<string>();
+  for (const row of table.split('\n')) {
+    const [, dest, gateway, flags, , , , mask] = row.trim().split(/\s+/);
+    if (dest !== '00000000' || mask !== '00000000' || !gateway || !/^[0-9a-f]{8}$/i.test(gateway)) continue;
+    if (!flags || (parseInt(flags, 16) & 3) !== 3 || gateway === '00000000') continue;
+    const bytes = Buffer.from(gateway, 'hex');
+    if (endian === 'LE') bytes.reverse();
+    result.add(bytes.join('.'));
+  }
+  return [...result];
 }
 
 function routeTable(): Promise<string> {

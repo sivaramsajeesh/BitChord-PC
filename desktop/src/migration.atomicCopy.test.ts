@@ -95,6 +95,29 @@ describe('atomic model copy staging', () => {
     expect(readdirSync(dstDir).filter((n) => n.endsWith('.part'))).toEqual([]);
   });
 
+  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EPERM'])('explains %s and preserves both profiles on retry', (code) => {
+    const dstDir = join(paths.targetUserData, 'models');
+    mkdirSync(dstDir, { recursive: true });
+    writeFileSync(join(dstDir, 'existing.onnx'), 'keep');
+    writeFileSync(join(dstDir, 'other.part'), 'busy');
+    mocks.linkSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error('link failed'), { code });
+    });
+
+    const result = runMigration(paths, ['models']);
+    expect(result.items[0]?.status).toBe('failed');
+    const message = result.items[0]?.errors[0];
+    expect(message).toContain(code);
+    expect(message).toMatch(/hard links/i);
+    expect(message).toMatch(/permissions|download/i);
+    expect(readdirSync(dstDir).sort()).toEqual(['existing.onnx', 'other.part']);
+    expect(readFileSync(join(paths.sourceUserData, 'models', 'voice.onnx'), 'utf8')).toBe('complete-bytes');
+    expect(runMigration(paths, ['models']).items[0]?.status).toBe('copied');
+    expect(readFileSync(join(dstDir, 'voice.onnx'), 'utf8')).toBe('complete-bytes');
+    expect(readFileSync(join(dstDir, 'existing.onnx'), 'utf8')).toBe('keep');
+    expect(readFileSync(join(dstDir, 'other.part'), 'utf8')).toBe('busy');
+  });
+
   it('retries a staging name collision without deleting another writer’s file', () => {
     let other = '';
     mocks.copyFileSync.mockImplementationOnce((_src: string, temp: string) => {
