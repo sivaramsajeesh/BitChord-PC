@@ -38,7 +38,7 @@ jobs:
           # Use macos-15-intel as an x86_64 runner alternative when needed.
           - { os: macos-15, target: mac, timeout_minutes: 25 }
     # A validation push can explicitly request Linux cross-packaging when native Macs are queued.
-    runs-on: ${{ matrix.target == 'mac' && github.ref == 'refs/heads/stability-validate/ci-check' && contains(github.event.head_commit.message, '[cross-mac]') && 'ubuntu-latest' || matrix.os }}
+    runs-on: ${{ matrix.target == 'mac' && (github.ref == 'refs/heads/stability-validate/ci-check' || github.ref == 'refs/heads/stability-validate/release-1.12.1') && contains(github.event.head_commit.message, '[cross-mac]') && 'ubuntu-latest' || matrix.os }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     defaults:
       run:
@@ -60,14 +60,22 @@ jobs:
         run: |
           set -euo pipefail
           base_version=$(node -p "require('./desktop/package.json').version")
-          short_sha="${GITHUB_SHA::7}"
-          build_version="${base_version}-ci.${short_sha}"
-          if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-ci\.[0-9a-f]{7}$ ]]; then
-            echo "::error::Invalid BUILD_VERSION: $build_version"
-            exit 1
+          if [[ "$GITHUB_REF" == "refs/heads/stability-validate/release-1.12.1" ]]; then
+            build_version="$base_version"
+            if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid release BUILD_VERSION: $build_version"
+              exit 1
+            fi
+          else
+            short_sha="${GITHUB_SHA::7}"
+            build_version="${base_version}-ci.${short_sha}"
+            if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-ci\.[0-9a-f]{7}$ ]]; then
+              echo "::error::Invalid BUILD_VERSION: $build_version"
+              exit 1
+            fi
           fi
           echo "BUILD_VERSION=$build_version" >> "$GITHUB_ENV"
-          echo "Resolved CI build version: $build_version"
+          echo "Resolved build version: $build_version"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -193,6 +201,7 @@ jobs:
           deb="desktop/release/BitChord-Stability-${BUILD_VERSION}-linux-amd64.deb"
           test "$(dpkg-deb --field "$deb" Package)" = bitchord-stability
           test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+          test "$(dpkg-deb --field "$deb" Version)" = "$BUILD_VERSION"
 
       - name: Upload Linux installers
         if: matrix.target == 'linux'
@@ -251,11 +260,19 @@ jobs:
         run: |
           set -euo pipefail
           base_version=$(node -p "require('./desktop/package.json').version")
-          short_sha="${GITHUB_SHA::7}"
-          build_version="${base_version}-ci.${short_sha}"
-          if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-ci\.[0-9a-f]{7}$ ]]; then
-            echo "::error::Invalid BUILD_VERSION: $build_version"
-            exit 1
+          if [[ "$GITHUB_REF" == "refs/heads/stability-validate/release-1.12.1" ]]; then
+            build_version="$base_version"
+            if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Invalid release BUILD_VERSION: $build_version"
+              exit 1
+            fi
+          else
+            short_sha="${GITHUB_SHA::7}"
+            build_version="${base_version}-ci.${short_sha}"
+            if [[ ! "$build_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-ci\.[0-9a-f]{7}$ ]]; then
+              echo "::error::Invalid BUILD_VERSION: $build_version"
+              exit 1
+            fi
           fi
           echo "BUILD_VERSION=$build_version" >> "$GITHUB_ENV"
 
