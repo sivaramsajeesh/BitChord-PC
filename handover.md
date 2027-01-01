@@ -1,6 +1,10 @@
 # BitChord PC stability fork · Engineering handover
 
-The published source remains `49e1a6b` (v1.12.0-stability.2). [Actions run 52800594911](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911) validated the source at `ff3ced2` using the build-only commit `489b676`. This handoff refresh changes only Markdown. Read [agent.md](agent.md) and [todo.md](todo.md) before starting work.
+The latest stable release [v1.12.1-stability](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.1-stability) uses `15b71bf`. [Actions run 53009854508](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/53009854508) used `d554624` with only build workflow differences to package the exact version. Typechecking and 865 tests passed (4 shared, 233 desktop, 554 app and 74 release checks). After publication, all five installers were downloaded without authentication into a fresh directory. The Windows x64 EXE, Linux amd64 DEB and x86-64 AppImage, and Apple Silicon and Intel DMGs matched the original CI manifest and GitHub digests. The downloaded SHA256SUMS matched the original (SHA-256 `d4a4f662f1e983f6262706bac7946691c6da88e58524a85cb2856a39a8f636d4`). The tag resolves to the source commit. Both prior prereleases retained six assets. Desktop was paused during publication and restored immediately afterward.
+
+Linux discovery checks actual default gateways, falls back to /proc/net/route and retries every ten seconds while visible. An earlier Fedora test found a device but did not establish its identity or complete pairing. Repeat on the distributed AppImage. Native Windows WASAPI playback, macOS launch, Hyprland popup placement, one unexplained Fedora exit and a multi-hour resource test remain open. Windows and Linux builds are unsigned. Linux-built Mac bundles have ad-hoc signatures and no notarization.
+
+Earlier 1.12.0 build numbers, artifact deadlines and publication instructions below are historical. Read [agent.md](agent.md) and [todo.md](todo.md) before starting work.
 
 ## 1. Product and scope
 

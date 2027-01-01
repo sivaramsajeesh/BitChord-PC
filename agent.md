@@ -1,19 +1,18 @@
 # BitChord PC · Start here
 
-[Stability branch](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) · [Engineering handover](handover.md) · [Prioritized work](todo.md) · [Current prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2)
+[Stability branch](https://github.com/sivaramsajeesh/BitChord-PC/tree/stability) · [Engineering handover](handover.md) · [Prioritized work](todo.md) · [Previous prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2)
 
 ## Brief for the next agent
 
-> Start from current origin/stability. Read [handover.md](handover.md) and [todo.md](todo.md). First verify the CI AppImage on Fedora x86-64 with a disposable profile and a real graphical session. Record visible launch, second launch, tray behavior, local playback and clean exit. If a native session is unavailable, record the limitation and continue the offline download interruption investigation in section 2 of todo.md. Keep changes local. No publication, tags, drafts or repository setting changes are authorized.
+> Start from origin/stability. Read [handover.md](handover.md) and [todo.md](todo.md). First test phone pairing on a real hotspot with an isolated PC profile. Preserve personal data and both prior prereleases.
 
 ## Current baseline
 
-- The five installers and [SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/releases/download/v1.12.0-stability.2/SHA256SUMS) are public. The tag targets `49e1a6b`. Installer filenames and embedded version retain `1.12.0-stability.2-ci.49e1a6b`. The [first prerelease](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.1) remains at `2833aa9`.
-- [Actions run 52800594911](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/52800594911) built `1.12.0-ci.489b676` from the same files as `ff3ced2`. Typechecking and 791 tests passed (717 workspace and 74 release checks). All five installers passed SHA-256 verification. Both Mac DMGs were cross-packaged on Linux and ad-hoc signed. Each architecture passed checks on 13 binaries. Seven-day retention applies. Native launch, notarization, physical phone sync and hardware audio remain unverified.
-- Integrated through `ff3ced2` with seven new offline playback regression tests and 31 startup and tray tests. The 1.5-second reveal fallback starts only after successful load. Native tray behavior and crashes after first display still need verification.
+Download the installer and [SHA256SUMS](https://github.com/sivaramsajeesh/BitChord-PC/releases/download/v1.12.1-stability/SHA256SUMS) from the same release. Verify the exact filename before installing.
+
+- [v1.12.1-stability](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.1-stability) at `15b71bf`. [Actions run 53009854508](https://github.com/sivaramsajeesh/BitChord-PC/actions/runs/53009854508) passed typechecking and 865 checks. Hotspot discovery, playback and queue restoration, renderer recovery and storage handling changed. Device discovery alone does not prove pairing.
 - The fork uses `BitChord Stability` for its profile and `Music/BitChord-Stability` for media. Settings → Import from Upstream BitChord → Review settings starts with nothing selected. Raw settings copying over IPC stays blocked. The app now stages downloads, sidecars and model imports in temporary files. Model import requires hard-link support, while song downloads can fall back to exclusive copying.
 - **Build with the fork environment** in [handover.md](handover.md#5-reproduce-locally). A plain build defaults to upstream identity and upstream updates. Use `electron-builder.stability.yml` for packaging. Automatic updates are disabled in the published fork.
-- The latest public version remains `v1.12.0-stability.2`. The [release safeguards](docs/ci-release-hardening.md) prepare a possible 1.12.0-stability.3. For authorized build-only runs use `stability-build.yml`. Keep publication disabled during validation.
 
 ## First five minutes
 

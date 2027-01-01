@@ -1,10 +1,12 @@
 # BitChord PC · Work queue
 
-The published baseline is [v1.12.0-stability.2](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.0-stability.2) at `49e1a6b`. Read [agent.md](agent.md) and [handover.md](handover.md) first. Preserve the two public releases. Record the commit, OS, architecture, fixture, reproduction, observed result and any hardware limitations for each check.
+[v1.12.1-stability](https://github.com/sivaramsajeesh/BitChord-PC/releases/tag/v1.12.1-stability) at `15b71bf` passed 865 automated checks. All five public downloads and the checksum file were verified. Preserve the stable release and both previous prereleases. Record the exact artifact hash, OS, test setup and observed results. Treat older CI artifact deadlines below as historical.
 
-## 1. Validate migration and installation
+## 1. Verify hotspot pairing and native installation
 
-**Next task** — validate the Fedora x86-64 AppImage from [the current build](handover.md#latest-validation-on-the-integrated-source) before January 6, 2027 at 17:18 UTC. Use its own manifest and a disposable account. Record whether the display and tray are real or simulated. Without a native desktop, prioritize interrupted fallback copies under #109 in section 2.
+**Next task** — use a disposable Fedora profile and the verified 1.12.1 AppImage. Enable Connect on the phone and Find Phones on This Network on PC. Check Search again, automatic retries, matching codes, encrypted session, queue handoff, seek and volume in both directions, then toggle the hotspot and verify reconnection. Record the phone platform and app version without pairing secrets.
+
+Repeat tray-disabled closing and renderer recovery on Hyprland, test a long playback session for process leaks and check Windows audio and native Mac launch. Keep model inference and interrupted downloads in the manual test plan.
 
 ```bash
 pnpm --dir desktop exec vitest run src/main.test.ts src/tray.test.ts
